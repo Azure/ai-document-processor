@@ -36,13 +36,16 @@ def runtime(monkeypatch):
     blobs.list_blobs = lambda *args: []
     blobs.get_blob_content = lambda *args, **kwargs: b'system_prompt: extract\nuser_prompt: invoice\n'
     blobs.write_to_blob = lambda *args: True
+    blobs.blob_service_client = object()
     monkeypatch.setitem(sys.modules, 'pipelineUtils.blob_functions', blobs)
     db = ModuleType('pipelineUtils.db')
     db.save_chat_message = lambda *args: None
     monkeypatch.setitem(sys.modules, 'pipelineUtils.db', db)
     names = ['pipelineUtils.content_logging', 'pipelineUtils.prompts', 'pipelineUtils.azure_openai',
              'activities.callAiFoundry', 'activities.callFoundryMultiModal', 'activities.runDocIntel',
-             'activities.writeToBlob', 'activities.speechToText', 'function_app']
+             'activities.writeToBlob', 'activities.speechToText', 'pipelineUtils.review_settings',
+             'pipelineUtils.review_store', 'activities.evaluateReview', 'activities.updateReview',
+             'activities.releaseReview', 'review_api', 'function_app']
     loaded = {}
     for name in names:
         monkeypatch.delitem(sys.modules, name, raising=False)
@@ -224,6 +227,31 @@ def test_settings_are_read_before_orchestration(runtime):
     captured = module.snapshot_input({'name': 'a.pdf', 'container': 'bronze'})
     runtime.values['AOAI_MULTI_MODAL'] = 'false'
     assert captured['settings']['multi_modal'] is True
+
+
+def test_eval_prefix_skips_review_and_preserves_run_folders(runtime, monkeypatch):
+    module = runtime.modules['function_app']
+    runtime.values['HUMAN_REVIEW_ENABLED'] = 'true'
+    settings = runtime.modules['pipelineUtils.review_settings']
+    monkeypatch.setattr(settings, 'get_blob_content', lambda *args: pytest.fail('Eval must not read review rules'))
+    captured = module.snapshot_input({'name': 'bronze/_eval/run/file.pdf', 'container': 'bronze'})
+    assert captured['review']['enabled'] is False
+    assert captured['review']['evaluation'] is True
+    assert captured['settings']['keep_folders'] is True
+    assert captured['prompt_file'] == '_eval/run/prompts.yaml'
+
+
+def test_rules_are_snapshotted_and_decimal_waits_preserved(runtime, monkeypatch):
+    runtime.values['HUMAN_REVIEW_ENABLED'] = 'true'
+    module = runtime.modules['pipelineUtils.review_settings']
+    monkeypatch.setattr(module, 'get_blob_content', lambda *args: b'review:\n  mode: always\n  timeout_hours: 0.01\n')
+    first = module.read_review_settings('file.pdf')
+    monkeypatch.setattr(module, 'get_blob_content', lambda *args: b'review:\n  mode: never\n')
+    second = module.read_review_settings('file.pdf')
+    assert first['rules']['mode'] == 'always'
+    assert first['rules']['timeout_hours'] == .01
+    assert second['rules']['mode'] == 'never'
+    assert first['rules_version'] != second['rules_version']
 
 
 def test_configuration_failure_never_exposes_connection_string(monkeypatch, caplog):

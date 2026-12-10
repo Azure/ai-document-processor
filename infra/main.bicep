@@ -79,6 +79,23 @@ param logContent bool = false
 @description('Keep source folders and extensions in silver output paths.')
 param outputKeepFolders bool = false
 
+@description('Enable the durable human review gate. Off preserves the original silver-only flow.')
+param humanReviewEnabled bool = false
+param reviewContainerName string = 'reviews'
+param reviewConfigFile string = 'review.yaml'
+param releaseContainer string = 'gold'
+param reviewAuthClientId string = ''
+param reviewAuthSecretUri string = ''
+param reviewNotifySecretUri string = ''
+param reviewPageEnabled bool = false
+@minValue(0)
+param historyRetentionDays int = 0
+@minValue(0)
+param reviewRecordRetentionDays int = 0
+@minValue(1)
+@maxValue(1000)
+param maximumInstanceCount int = 100
+
 // PricipalId that will have access to KeyVault secrets, this is automatically set by the 'azd' tool to the principal runing azd
 @description('Id of the user or app to assign application roles')
 param principalId string = ''
@@ -311,6 +328,26 @@ module appInsights './modules/management_governance/application-insights.bicep' 
 // ]
 
 var appSettings = [
+  {
+    name: 'HUMAN_REVIEW_ENABLED'
+    value: string(humanReviewEnabled)
+  }
+  {
+    name: 'COSMOS_DB_REVIEWS_CONTAINER'
+    value: reviewContainerName
+  }
+  {
+    name: 'REVIEW_CONFIG_FILE'
+    value: reviewConfigFile
+  }
+  {
+    name: 'RELEASE_CONTAINER'
+    value: releaseContainer
+  }
+  {
+    name: 'REVIEW_AUTH_MODE'
+    value: empty(reviewAuthClientId) ? 'key' : 'entra'
+  }
   {
     name: 'AOAI_MULTI_MODAL'
     value: string(multiModal)
@@ -618,6 +655,17 @@ module cosmos './modules/db/cosmos.bicep' = {
 }
 
 // 2. AI Foundry (replacing Azure OpenAI)
+module reviews './modules/db/reviews.bicep' = {
+  name: 'review-records'
+  scope: resourceGroup((_azureReuseConfig.?cosmosDbReuse ?? false) ? _azureReuseConfig.existingCosmosDbResourceGroupName : resourceGroup().name)
+  params: {
+    accountName: cosmos.outputs.accountName
+    databaseName: cosmos.outputs.databaseName
+    containerName: reviewContainerName
+  }
+}
+
+// Model resources also serve the review-disabled pipeline.
 // Migration: Using AVM pattern module with includeAssociatedResources: false
 // Note: baseName max 12 chars, so using substring of suffix
 var aiFoundryBaseName = substring(suffix, 0, 12)
@@ -1013,6 +1061,16 @@ module uaiFrontendMsi './modules/security/managed-identity.bicep' = {
 
 
 var commonAppSettings = {
+  HUMAN_REVIEW_ENABLED: string(humanReviewEnabled)
+  COSMOS_DB_REVIEWS_CONTAINER: reviewContainerName
+  REVIEW_CONFIG_FILE: reviewConfigFile
+  RELEASE_CONTAINER: releaseContainer
+  REVIEW_AUTH_MODE: empty(reviewAuthClientId) ? 'key' : 'entra'
+  REVIEW_PAGE_ENABLED: string(reviewPageEnabled)
+  HISTORY_RETENTION_DAYS: string(historyRetentionDays)
+  REVIEW_RECORD_RETENTION_DAYS: string(reviewRecordRetentionDays)
+  WEBSITE_AUTH_AAD_ALLOWED_TENANTS: subscription().tenantId
+  WEBSITE_AUTH_AAD_REQUIRE_CLIENT_SERVICE_PRINCIPAL: 'true'
   AOAI_MULTI_MODAL: string(multiModal)
   AI_VISION_ENABLED: string(ai_vision_enabled)
   LOG_CONTENT: string(logContent)
@@ -1041,7 +1099,7 @@ var commonAppSettings = {
 
 var flexConsumptionAppSettings = (functionAppHostPlan == 'FlexConsumption') ? {
   APPLICATIONINSIGHTS_CONNECTION_STRING: appInsights.outputs.connectionString
-  APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'Authorization=AAD'
+  APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'ClientId=${uaiFrontendMsi.outputs.clientId};Authorization=AAD'
   AzureWebJobsStorage__blobServiceUri: 'https://${funcStorageName}.blob.${environment().suffixes.storage}'
   AzureWebJobsStorage__queueServiceUri: 'https://${funcStorageName}.queue.${environment().suffixes.storage}'
   AzureWebJobsStorage__tableServiceUri: 'https://${funcStorageName}.table.${environment().suffixes.storage}'
@@ -1061,7 +1119,9 @@ var planSpecificAppSettings = functionAppHostPlan == 'FlexConsumption'
   ? flexConsumptionAppSettings
   : dedicatedAppSettings
 
-var functionAppSettings = union(commonAppSettings, planSpecificAppSettings)
+var functionAppSettings = union(commonAppSettings, planSpecificAppSettings,
+  empty(reviewAuthSecretUri) ? {} : { REVIEW_AUTH_CLIENT_SECRET: '@Microsoft.KeyVault(SecretUri=${reviewAuthSecretUri})' },
+  empty(reviewNotifySecretUri) ? {} : { REVIEW_NOTIFY_URL: '@Microsoft.KeyVault(SecretUri=${reviewNotifySecretUri})' })
 
   
 
@@ -1094,7 +1154,7 @@ module processingFunctionApp 'br/public:avm/res/web/site:0.16.0' = {
         }
       }
       scaleAndConcurrency: {
-        maximumInstanceCount: 100
+        maximumInstanceCount: maximumInstanceCount
         instanceMemoryMB: 2048
       }
       runtime: { 
@@ -1112,6 +1172,15 @@ module processingFunctionApp 'br/public:avm/res/web/site:0.16.0' = {
       name: 'appsettings'
       properties: functionAppSettings
     }]
+  }
+}
+
+module reviewAuthentication './modules/security/review-auth.bicep' = if (!empty(reviewAuthClientId)) {
+  name: 'review-authentication'
+  params: {
+    functionAppName: processingFunctionApp.outputs.name
+    clientId: reviewAuthClientId
+    clientSecretSettingName: empty(reviewAuthSecretUri) ? '' : 'REVIEW_AUTH_CLIENT_SECRET'
   }
 }
 

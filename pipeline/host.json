@@ -20,6 +20,8 @@
   },
   "extensions": {
     "durableTask": {
+      "maxConcurrentActivityFunctions": 8,
+      "maxConcurrentOrchestratorFunctions": 10,
       "tracing": {
         "traceInputsAndOutputs": false,
         "traceReplayEvents": false,

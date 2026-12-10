@@ -14,10 +14,10 @@ name = "writeToBlob"
 bp = df.Blueprint()
 
 
-def output_path(name, container='bronze', keep_folders=False):
+def output_path(name, container='bronze', keep_folders=False, version=None):
     name = name.removeprefix(container + '/')
     if keep_folders:
-        return name + '-output.json'
+        return name + ('.' + version if version else '') + '-output.json'
     return os.path.splitext(os.path.basename(name))[0] + '-output.json'
 
 @bp.function_name(name)
@@ -38,7 +38,7 @@ def write_to_blob_activity(args: dict):
 
       sourcefile = os.path.splitext(os.path.basename(blob_name))[0]
       if args.get('keep_folders', False):
-          sourcefile = output_path(blob_name, args.get('source_container', 'bronze'), True).removesuffix('-output.json')
+          sourcefile = output_path(blob_name, args.get('source_container', 'bronze'), True, args.get('review_version')).removesuffix('-output.json')
       logging.info(f"writeToBlob.py: Writing output to blob {sourcefile}-output.json with source file {sourcefile} and FINAL_OUTPUT_CONTAINER {final_output_container}")
       result = write_to_blob(final_output_container, f"{sourcefile}-output.json", args['json_bytes'])
       logging.info(f"writeToBlob.py: Result of write_to_blob: {result}")

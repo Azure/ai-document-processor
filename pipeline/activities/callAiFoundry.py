@@ -28,13 +28,13 @@ def run(inputData: dict):
       text_result = inputData.get('text_result')
       instance_id = inputData.get('instance_id')
       
-      prompt_json = load_prompts()
+      prompt_json = load_prompts(inputData.get('prompt_file'), fallback=bool(inputData.get('prompt_file')))
       
       full_user_prompt = prompt_json['user_prompt'] + "\n\n" + text_result
       # Call the Azure OpenAI service
       if content_logging_enabled():
           logging.info(f"callAoai.py: Full user prompt: {full_user_prompt}")
-      response_content = run_prompt(instance_id, prompt_json['system_prompt'], full_user_prompt)
+      response_content = run_prompt(instance_id, prompt_json['system_prompt'], full_user_prompt, response_schema=prompt_json.get('response_schema'))
       if response_content.startswith('```json') and response_content.endswith('```'):
         response_content = response_content.strip('`')
         response_content = response_content.replace('json', '', 1).strip()

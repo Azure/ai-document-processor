@@ -44,7 +44,8 @@ def extract_text_from_blob(blob_input: dict):
         logging.info(f"Normalized Blob Name: {normalized_blob_name}")
         blob_content = get_blob_content(
             container_name=blob_input["container"],
-            blob_path=normalized_blob_name
+            blob_path=normalized_blob_name,
+            etag=blob_input.get('source_etag')
         )
 
         

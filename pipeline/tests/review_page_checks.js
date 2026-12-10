@@ -1,0 +1,92 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const elements = new Map();
+function element(id) {
+    if (!elements.has(id)) elements.set(id, {value: '', hidden: false, textContent: '', children: [],
+        append(child) {this.children.push(child);}, replaceChildren() {this.children = [];}});
+    return elements.get(id);
+}
+const buttons = ['approve', 'reject', 'retry', 'cancel'].map(action => ({dataset: {action}, disabled: false}));
+const records = Object.fromEntries(['A', 'B'].map(id => [id, {id, document_name: id + '.pdf',
+    status: 'awaiting_review', model_output: {}, history: [], approvals: []}]));
+const calls = [];
+let handler;
+const context = vm.createContext({document: {getElementById: element,
+    querySelectorAll: () => buttons, createElement: () => element('new-' + Math.random())},
+    fetch: async (url, options) => {calls.push({url, method: options.method});
+        return {ok: true, json: async () => handler(url, options)};},
+    location: {search: ''}, URLSearchParams, setTimeout});
+handler = url => url.includes('?') ? {items: [], next_cursor: null} : records[url.split('/').pop()];
+const script = fs.readFileSync(path.join(__dirname, '..', 'review_page.html'), 'utf8').split('<script>')[1].split('</script>')[0];
+vm.runInContext(script, context);
+const run = code => vm.runInContext(code, context);
+const tick = () => new Promise(resolve => setImmediate(resolve));
+async function main() {
+    await tick();
+    await run("act(()=>show('A'))");
+    let resolvePost;
+    const post = new Promise(resolve => {resolvePost = resolve;});
+    const normal = handler;
+    handler = (url, options) => options.method === 'POST' ? post : normal(url);
+    const submitting = buttons[0].onclick();
+    await tick();
+    await run("act(()=>show('B'))");
+    assert.equal(element('title').textContent, 'B.pdf — awaiting_review');
+    assert.equal(buttons[0].disabled, false);
+    await run("act(()=>show('A'))");
+    assert.equal(buttons[0].disabled, true, 'A remains disabled while its submission is in flight');
+    await run("act(()=>show('B'))");
+    resolvePost({accepted: true, confirmation: 'pending', command_id: 'A-command'});
+    await submitting;
+    assert.equal(element('title').textContent, 'B.pdf — awaiting_review');
+    assert.equal(element('message').textContent, 'Updated.', 'late A receipt must not replace B message');
+    assert.equal(buttons[0].disabled, false, 'A receipt must not disable B');
+    await run("act(()=>show('A'))");
+    assert.equal(buttons[0].disabled, true);
+    assert.match(element('message').textContent, /confirmation pending/);
+    assert.doesNotMatch(element('message').textContent, /Approved/);
+    await buttons[0].onclick(); // Also refuse a programmatic click while pending.
+    assert.equal(calls.filter(call => call.method === 'POST').length, 1);
+    records.A.history.push({command_id: 'A-command'});
+    await element('refresh').onclick();
+    assert.equal(buttons[0].disabled, false);
+    assert.equal(calls.filter(call => call.method === 'POST').length, 1, 'refresh must only GET');
+
+    let resolveRead;
+    const staleRead = new Promise(resolve => {resolveRead = resolve;});
+    handler = url => url === '/api/reviews/A' ? staleRead : normal(url);
+    const first = run("act(()=>show('A'))");
+    await tick();
+    await run("act(()=>show('B'))");
+    resolveRead(records.A);
+    await first;
+    assert.equal(element('title').textContent, 'B.pdf — awaiting_review', 'stale GET cannot replace selected case');
+    assert.equal(buttons[0].disabled, false);
+
+    let resolveB, rejectA;
+    const pendingB = new Promise(resolve => {resolveB = resolve;});
+    const failingA = new Promise((resolve, reject) => {rejectA = reject;});
+    handler = (url, options) => options.method === 'POST' ? pendingB : failingA;
+    const submitB = buttons[0].onclick();
+    await tick();
+    const loadingA = run("act(()=>show('A'))");
+    await tick();
+    resolveB({accepted: true, confirmation: 'pending', command_id: 'B-command'});
+    await submitB;
+    assert.equal(buttons[0].disabled, true, 'late POST cannot enable actions while another case is loading');
+    assert.equal(element('title').textContent, 'B.pdf — awaiting_review');
+    rejectA(Error('Case read failed'));
+    await loadingA;
+    assert.equal(buttons[0].disabled, true, 'failed GET must not bind displayed B content to selected A');
+    await buttons[0].onclick();
+    assert.equal(calls.filter(call => call.method === 'POST').length, 2);
+    handler = normal;
+    await run("act(()=>show('A'))");
+    assert.equal(buttons[0].disabled, false);
+    await run("act(()=>show('B'))");
+    assert.equal(buttons[0].disabled, true);
+    assert.match(element('message').textContent, /B-command/);
+}
+main().catch(error => {console.error(error); process.exitCode = 1;});

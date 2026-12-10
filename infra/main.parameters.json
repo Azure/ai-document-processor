@@ -95,6 +95,39 @@
         },
         "outputKeepFolders": {
             "value": "${OUTPUT_KEEP_FOLDERS=false}"
+        },
+        "reviewAuthClientId": {
+            "value": "${REVIEW_AUTH_CLIENT_ID=}"
+        },
+        "reviewAuthSecretUri": {
+            "value": "${REVIEW_AUTH_SECRET_URI=}"
+        },
+        "reviewNotifySecretUri": {
+            "value": "${REVIEW_NOTIFY_SECRET_URI=}"
+        },
+        "reviewPageEnabled": {
+            "value": "${REVIEW_PAGE_ENABLED=false}"
+        },
+        "historyRetentionDays": {
+            "value": "${HISTORY_RETENTION_DAYS=0}"
+        },
+        "reviewRecordRetentionDays": {
+            "value": "${REVIEW_RECORD_RETENTION_DAYS=0}"
+        },
+        "maximumInstanceCount": {
+            "value": "${FUNCTION_MAXIMUM_INSTANCE_COUNT=100}"
+        },
+        "humanReviewEnabled": {
+            "value": "${HUMAN_REVIEW_ENABLED=false}"
+        },
+        "reviewContainerName": {
+            "value": "${COSMOS_DB_REVIEWS_CONTAINER=reviews}"
+        },
+        "reviewConfigFile": {
+            "value": "${REVIEW_CONFIG_FILE=review.yaml}"
+        },
+        "releaseContainer": {
+            "value": "${RELEASE_CONTAINER=gold}"
         }
     }
 }

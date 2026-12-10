@@ -1,0 +1,290 @@
+# Durable human review
+
+Before running the Python tools, install the dependencies and configure the
+explicit environment described in [evaluation prerequisites](evaluation.md).
+Run the commands from the repository root.
+
+With `HUMAN_REVIEW_ENABLED=false` (the default), documents follow the existing
+extraction path and produce only silver output. When enabled, each new instance
+captures the review settings and the contents of `prompts/review.yaml`. Updating
+that file changes new cases; waiting cases retain their original rules.
+
+The model's original result stays in silver. A clean result is released to gold
+with its case ID and `released_by=rule` metadata, without creating a review record.
+A flagged result waits for a person. An approval can include a corrected JSON
+object or list; gold receives that value, while the review record stores the field
+differences. Reject, cancel and expiry do not release the document.
+
+Deploy `infra/main.bicep` with `humanReviewEnabled=true` and upload
+[`data/review.yaml`](../data/review.yaml) to the prompt container. The infrastructure
+creates the `reviews` Cosmos container, partitioned on `/id`. Existing installations
+can deploy `infra/modules/db/reviews.bicep` separately, supplying `accountName` and
+`databaseName`, then configure these app settings:
+
+| Setting | Default |
+| --- | --- |
+| `HUMAN_REVIEW_ENABLED` | `false` |
+| `COSMOS_DB_REVIEWS_CONTAINER` | `reviews` |
+| `REVIEW_CONFIG_FILE` | `review.yaml` |
+| `RELEASE_CONTAINER` | `gold` |
+| `REVIEW_AUTH_MODE` | `key` |
+
+In key mode, treat a key holder as an operator: the caller supplies the audit
+actor, which is not an independently verified identity. Do not expose a function
+key to an untrusted browser client. Entra mode uses the platform identity instead.
+
+The rule file has a `review` mapping. `mode` is `always`, `never` or `rules`.
+`when_any` tests dotted field paths, including any object in a list. Supported
+operators are `>`, `>=`, `<`, `<=`, `==`, `!=`, `missing`, `in`, `not_in` and
+`contains`. Numeric comparisons normalize currency punctuation. Invalid JSON,
+unreadable numbers and unavailable or malformed rules require human review.
+`timeout_hours`, `operator_wait_hours` and `remind_every_hours` accept positive decimals.
+`approvals_required` is one or two; two approvals must come from different actor
+names and concern the same corrected content. Key mode does not prove two identities.
+
+The API returns JSON. Supply the function key in `x-functions-key`, never in a URL.
+Set `REVIEW_URL` to the app's HTTPS `/api` URL and keep `FUNCTION_KEY` private.
+
+```powershell
+$headers = @{ 'x-functions-key' = $env:FUNCTION_KEY }
+Invoke-RestMethod -Method Get -Uri "$env:REVIEW_URL/reviews?status=awaiting_review&limit=50" -Headers $headers -TimeoutSec 30
+```
+
+Follow `next_cursor` to obtain subsequent pages. Pages have no global sort order:
+the [Cosmos Python SDK](https://learn.microsoft.com/python/api/overview/azure/cosmos-readme)
+supports resumable cross-partition tokens for streamable queries, not `ORDER BY`.
+A case can be read at
+`GET /reviews/{id}`; its original model output is included. `GET /reviews/{id}/document`
+downloads only the blob recorded for that case, with no SAS URL or arbitrary path
+parameter. The current Python response binding buffers the download and rejects
+documents larger than 50MB; it is not a streaming response.
+
+After setting `CASE_ID` to a returned case ID:
+
+```powershell
+$body = @{ decision = 'approve'; actor = 'demo-reviewer'; comment = 'Checked against the document' } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "$env:REVIEW_URL/reviews/$env:CASE_ID/decision" -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 30
+```
+
+Use `decision=reject` to reject. Include `corrected_output` for corrections; invalid
+model JSON requires a valid corrected object or list before approval. After Durable
+accepts the event submission, HTTP 202 includes `accepted: true`, `command_id`, and
+`confirmation: recorded` if the command is already in the case history. If the
+15-second confirmation wait expires or its read fails, it instead returns
+`confirmation: pending`. This accepts the command for processing; it does not say
+the business decision is committed. A pending command can still lose a concurrent
+race, expire or be superseded by cancellation. Poll `GET /reviews/{id}` and match
+the `command_id` in `history`, then check the recorded status and outcome. Do not
+resend while pending. Failed event submission does not return an accepted receipt.
+
+A decision repeated after its first response confirms recording returns 409.
+Before the sole writer persists that decision, identical requests can both return
+pending 202 with the same command ID; they do not count as two approvals. Thus an
+immediate duplicate is not guaranteed to return 409 when the first 202 is pending.
+There is no separate API reservation write. The optional page keeps the submitted
+case's controls disabled while pending; Refresh reads its status without repeating
+the POST. Retain the command ID if leaving or reloading the page.
+
+`POST /reviews/{id}/cancel` accepts `actor`, `comment` and `reason`.
+`POST /reviews/{id}/retry` accepts `actor` and `comment` and is available only in
+`needs_attention`. Both use JSON objects and the same headers as a decision.
+The orchestration alone writes records; HTTP endpoints only deliver Durable events.
+The gate accepts both object payloads from REST and JSON-string payloads from the
+Python Durable client, retaining the actor and command ID in either form.
+
+Each business activity gets five automatic attempts, with a five-second retry
+interval. This Python Durable SDK does not expose a backoff coefficient. After
+exhaustion, the case records the failed step and waits for retry, cancel or the
+operator deadline. Retry repeats only that step, preserving earlier activity
+results. The release activity never creates a missing container. Its stable blob
+path and overwrite semantics make a repeated release idempotent.
+
+Cancel is durable and prevents subsequent steps. It cannot undo an activity already
+running: the orchestration waits for that activity to settle before ending. The
+review helpers also work in other orchestrations; the unit suite runs them from a
+small workflow with no document-pipeline imports. Every wait has a durable timer;
+the flow cancels unused timers and reuses one cancellation event task.
+
+Do not change orchestration logic under waiting instances without a versioning or
+drain plan. A host restart is supported because activity results, snapshots and
+events are durable; deploying incompatible orchestrator code is a different action.
+
+Evaluation inputs under `_eval/` bypass review and release. See
+[evaluation.md](evaluation.md) for the isolated golden evaluation procedure.
+
+## Entra identity and roles
+
+The app uses [App Service Authentication](https://learn.microsoft.com/azure/app-service/overview-authentication-authorization)
+to validate tokens and browser sessions. The platform allows anonymous requests
+through so Event Grid can still reach its key-protected webhook. Each review
+route then requires the platform's signed-in principal. Never enable
+`REVIEW_AUTH_MODE=entra` on a host without the matching platform authentication
+configuration. Never use a local reverse proxy that trusts caller-supplied
+identity headers.
+
+Create the application with an administrator in the intended tenant. Supply the
+existing subscription and azd environment explicitly; the script refuses a CLI
+tenant/subscription mismatch and never signs anyone in. Its private state file
+allows interrupted application creation to be reconciled before another create.
+
+```powershell
+python scripts/setupReviewAuth.py --tenant $env:AZURE_TENANT_ID --subscription $env:AZURE_SUBSCRIPTION_ID --environment $env:AZURE_ENV_NAME --hostname $env:FUNCTION_HOSTNAME --role Review.Finance
+```
+
+The PowerShell and Bash entry points are `scripts/setupReviewAuth.ps1` and
+`scripts/setupReviewAuth.sh`, with the same arguments. The script creates only its
+new registration and service principal and stores `REVIEW_AUTH_CLIENT_ID` in the
+selected environment. The default supports bearer-token API callers. Add
+`--vault <owned-vault-name>` for browser sign-in: it creates a 30-day credential,
+stores it in Key Vault, and publishes `REVIEW_AUTH_SECRET_URI`. The deployer's
+identity needs permission to write that vault; the app's managed identity needs
+permission to read the secret. Rotate the credential before its recorded expiry.
+An interrupted secret operation stops for reconciliation rather than creating
+unbounded new credentials.
+
+Deploy the main Bicep with those values. Existing installations can apply
+`infra/modules/security/review-auth.bicep`, then set `REVIEW_AUTH_MODE=entra`.
+For browser sign-in, also set `REVIEW_AUTH_CLIENT_SECRET` to the Key Vault reference
+and pass that setting name to the module. Restart after changing settings and
+check the input snapshot of a new case: an ARM readback can precede worker refresh.
+
+Assign app roles in Entra to users, groups or application service principals:
+
+| Operation | Required role |
+| --- | --- |
+| List, read, download, page | `Review.Approver` or `Review.Operator` |
+| Approve or reject | `Review.Approver`, plus every matched rule's `approver_role` |
+| Retry or cancel | `Review.Operator` |
+
+A caller without a sign-in gets 401; a signed-in caller without the required
+role gets 403. The audit actor is the principal's object ID, even if the request
+body supplies another name. Two approvals must come from distinct object IDs.
+A second approval from the same identity returns 409. If a second person changes
+the proposed content, earlier approvals are cleared so both approve the same revision.
+
+For a bearer token acquired for `api://<application-client-id>`:
+
+```powershell
+$headers = @{ Authorization = "Bearer $env:REVIEW_ACCESS_TOKEN" }
+Invoke-RestMethod -Method Get -Uri "$env:REVIEW_URL/reviews?status=awaiting_review&limit=50" -Headers $headers -TimeoutSec 30
+```
+
+## Optional page and notifications
+
+Set `REVIEW_PAGE_ENABLED=true` to serve `/api/review`; the default is 404. The
+page uses the same permissions as the API. In browser mode, first visit
+`https://<function-host>/.auth/login/aad?post_login_redirect_uri=/api/review`.
+It lists cases, downloads the original, edits proposed JSON, and submits the
+four commands. Key-mode users can enter a key held only in page memory. The
+server still enforces permissions; hiding a button is not authorization.
+
+`REVIEW_NOTIFY_URL` is optional. Store its HTTPS address in Key Vault and set
+`REVIEW_NOTIFY_SECRET_URI` for Bicep, or configure an equivalent Key Vault app
+setting reference. The address is read inside the activity and is never saved
+in the orchestration input. The trigger snapshots whether notifications are on.
+An unresolved reference or a delivery error is retried and recorded as
+`notification_failed`; review can still finish. Receivers should deduplicate the
+stable `notification_id` or `Idempotency-Key` header.
+
+Events are `opened`, `step_failed`, `reminder` and `closed`. Messages contain the
+case ID, filename, status, due date, rule names/operators and API/page links.
+They exclude observed field values, original/model output, corrections and
+comments. Filenames can themselves be sensitive, so choose the receiver accordingly.
+`remind_every_hours` accepts decimals and is capped to a 24-hour timer tick;
+the final timeout wins over another reminder. Evaluation never calls this activity.
+
+For private networking, reviewers must reach the app through the customer's
+approved network path. Allow the chosen webhook destination through outbound
+controls. A public Power Automate flow cannot directly call a private app;
+use a network-integrated Logic App or an appropriate API Management deployment.
+
+## Teams recipe
+
+This connection needs a person to create and authorize the Power Automate flow.
+
+1. Add an HTTP request trigger for the notification metadata above. Store its
+   callback address in Key Vault as the notification secret.
+2. On `opened` or `reminder`, post an Adaptive Card to the chosen Teams channel.
+   Show the filename, reasons without values, due time, and review-page link.
+3. Use the responder's delegated Entra identity to call the decision route with
+   Approve or Reject. An application credential represents the application,
+   not the Teams responder; do not pass a typed name as proof of identity.
+4. For corrections, send the reviewer to the page. Display 409 as an already
+   decided case, and reconcile pending 202 receipts (or older 503 acknowledgement
+   timeouts) by reading the case with the command ID; do not resend while pending.
+5. On `closed`, update the card with the final status. Deduplicate notification IDs.
+
+Validate the flow's connection identity and role assignments with two different
+reviewers before using two-person approval. The repository's unit tests do not
+prove a human Teams or browser experience.
+
+## Duplicate delivery and replacement files
+
+With review enabled, the trigger hashes container, path and current source ETag
+into the instance ID. A short blob lease serializes starts for that path. The
+index lives under `silver/_review-control/` and contains only the latest case ID
+and ETag; it is trigger bookkeeping, not the case's business status. A lost start
+acknowledgement is reconciled against the same Durable ID before another start.
+Review-off and `_eval/` inputs retain the original start behavior.
+
+A replacement file sends `ReviewCancel` with reason `superseded` to an older open
+case before starting its replacement. `on_new_version: keep_both` disables that
+cancellation. Subsequent versions use a case-ID suffix in their silver and gold
+filenames so they cannot overwrite an earlier case's recorded result. Read the
+paths from the case/release response rather than constructing versioned paths.
+The initial version keeps the existing full-filename convention.
+
+Document Intelligence and multimodal reads require the captured ETag. A changed
+source therefore fails toward operator attention instead of silently reading
+another version. The document route returns 409 when the source was replaced.
+This is not a source archive: enable an appropriate source retention/versioning
+policy if reviewers must retrieve overwritten originals. The inherited speech
+service reads a source URL; its remote version semantics have not been verified.
+
+The index is an additional data object in existing storage, needed because a
+status read followed by a Durable start is not an atomic operation. Do not delete
+these index blobs while source events can be redelivered. Deleting them removes
+the persisted duplicate-delivery and latest-version reference.
+
+## Retention, sampling and safe upgrades
+
+`HISTORY_RETENTION_DAYS=0` disables the daily 03:00 UTC cleanup. Set a whole number
+of at least 1; 30 days is a starting point. Cleanup requests terminal statuses only
+and checks the last-updated time before purging each instance. Waiting, pending,
+running and recently finished instances are preserved. It is bounded to 20 batches
+per day. The Python SDK exposes one status-query page at a time: if the first
+page contains only recently finished long-running cases, older eligible cases
+can be deferred until that page becomes eligible. The cleanup log reports this
+condition; review backlog and retention needs instead of assuming a complete sweep.
+
+`REVIEW_RECORD_RETENTION_DAYS=0` keeps review records indefinitely. A positive
+value is captured at case start and gives terminal records a Cosmos `ttl` and
+an `expires` timestamp. Active records do not expire. The app setting accepts
+fractional days for controlled tests; Bicep takes whole days. Records contain
+observed values and corrections and need the same privacy controls as documents.
+
+Set `sample_percent` between 0 and 100 to review a share of otherwise clean results.
+The case-ID hash makes the sample deterministic across activity retries. 100 sends
+every clean case to review; 0 leaves rule release unchanged. This sample helps find
+errors outside the rules, but does not make correction rate an overall error rate.
+
+The default host cap is 8 activities and 10 orchestrators per worker. Flex scale is
+separately controlled by `FUNCTION_MAXIMUM_INSTANCE_COUNT` (default 100). These are
+not global activity limits and have not been performance-tuned by the unit suite.
+Set both against model and extraction quotas before load testing.
+
+Before changing the order of orchestration calls or `review_flow.py`, pause
+ingestion, let processing settle, and drain every open review:
+
+```powershell
+python scripts/checkOpenReviews.py --url $env:REVIEW_URL --tenant $env:AZURE_TENANT_ID --subscription $env:AZURE_SUBSCRIPTION_ID --timeout-seconds 300
+```
+
+Use exactly one of `FUNCTION_KEY` or `REVIEW_ACCESS_TOKEN` in the environment.
+The `.ps1` and `.sh` entry points have the same arguments. This command follows
+every API continuation page and counts Cosmos-backed open records; it does not
+enumerate processing instances that have not yet written a review record. Check
+Durable status as well before an unsafe deployment. Activity-only changes and
+rules for new cases do not reorder an existing orchestration's saved history.
+
+See [reviewMonitoring.md](reviewMonitoring.md) for event and correction queries.

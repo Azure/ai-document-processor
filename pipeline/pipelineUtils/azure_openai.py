@@ -20,7 +20,7 @@ def _save_chat_history(pipeline_id, role, content, usage=None):
         logging.warning("Chat history write failed for case %s (role %s)", pipeline_id, role)
 
 
-def run_prompt(pipeline_id, system_prompt, user_prompt, base64_images=None):
+def run_prompt(pipeline_id, system_prompt, user_prompt, base64_images=None, response_schema=None):
     token_provider = get_bearer_token_provider(  
         config.credential,  
         "https://cognitiveservices.azure.com/.default"  
@@ -48,11 +48,16 @@ def run_prompt(pipeline_id, system_prompt, user_prompt, base64_images=None):
             {"type": "image_url", "image_url": {"url": "data:image/png;base64," + image}}
             for image in base64_images]
 
+    options = {}
+    if response_schema:
+        options['response_format'] = {'type': 'json_schema', 'json_schema': {
+            'name': 'extracted_document', 'strict': True, 'schema': response_schema}}
+
     try:
         response = openai_client.chat.completions.create(
             model=OPENAI_MODEL,
             messages=[{ "role": "system", "content": system_prompt},
-                {"role":"user","content":content}])
+                {"role":"user","content":content}], **options)
         assistant_msg = response.choices[0].message.content
         if assistant_msg is None:
             raise ValueError("The model returned no text output")

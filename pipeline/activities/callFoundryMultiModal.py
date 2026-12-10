@@ -23,7 +23,8 @@ def convert_to_base64_images(blob_input: dict):
     blob_name = blob_name.removeprefix(container + '/')
     blob_content = get_blob_content(
         container_name=container,
-        blob_path=blob_name
+        blob_path=blob_name,
+        etag=blob_input.get('source_etag')
     )
 
     if blob_name.lower().endswith('.pdf'):
@@ -72,14 +73,14 @@ def run(blob_input: dict):
 
     base64_images = convert_to_base64_images(blob_input)
 
-    prompt_json = load_prompts()
+    prompt_json = load_prompts(blob_input.get('prompt_file'), fallback=bool(blob_input.get('prompt_file')))
 
     system_prompt = prompt_json['system_prompt']
 
     full_user_prompt = (
         f"{prompt_json['user_prompt']}\n\n"
     )
-    response_content = run_prompt(instance_id, system_prompt, full_user_prompt, base64_images=base64_images)
+    response_content = run_prompt(instance_id, system_prompt, full_user_prompt, base64_images=base64_images, response_schema=prompt_json.get('response_schema'))
 
     if response_content.startswith('```json') and response_content.endswith('```'):
         response_content = response_content.strip('`')
