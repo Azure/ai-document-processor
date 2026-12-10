@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import time
 from urllib.parse import urlsplit
+from uuid import uuid4
 import requests
 from deployHooks import Commands, azure
 from reviewTestSupport import parser, clients, save, utc, bounded_wait
@@ -34,7 +35,15 @@ def run(args):
         return result
 
     def post(route, body, expected):
-        response = effect(route, lambda: api.request('POST', 'reviews/' + args.case + '/' + route, body))
+        try:
+            response = effect(route, lambda: api.request('POST', 'reviews/' + args.case + '/' + route, body))
+        except requests.ReadTimeout:
+            if args.check != 'restart' or route != 'decision':
+                raise
+            report['commands'][-1].update(state='response_unknown', transport_error='ReadTimeout')
+            save(args.report, report)
+            print('Approval response timed out. Reading the same case without resending.', flush=True)
+            return
         report['commands'][-1]['http_status'] = response.status_code
         report['commands'][-1]['response_body'] = response.text
         save(args.report, report)
@@ -64,6 +73,9 @@ def run(args):
                     pass
                 bounded_wait(api)
         body = {'decision': 'approve', 'actor': 'synthetic-smoke-reviewer'}
+        if args.check == 'restart':
+            # The server records comments in approval history, including in Entra mode.
+            body['comment'] = report['approval_comment'] = 'restart-smoke-' + uuid4().hex
         if args.check == 'correction':
             if not args.corrected:
                 raise ValueError('--corrected must name the complete corrected JSON output')
@@ -83,8 +95,16 @@ def run(args):
         else:
             post('decision', body, 202)
         expected = 'cancelled' if args.check == 'cancel' else 'completed'
+        entry = report['commands'][-1]
+        missing_response = entry['state'] == 'response_unknown'
         while True:
-            after = api.get('reviews/' + args.case)
+            try:
+                after = api.get('reviews/' + args.case)
+            except (requests.Timeout, requests.ConnectionError):
+                if not missing_response:
+                    raise
+                bounded_wait(api)
+                continue
             if after['status'] == expected:
                 break
             if after['status'] in ('rejected', 'expired', 'cancelled', 'needs_attention'):
@@ -93,6 +113,15 @@ def run(args):
         report['after'] = after
         if after['id'] != before['id']:
             raise RuntimeError('The case identifier changed')
+        if missing_response:
+            approvals = after.get('approvals', [])
+            events = [item for item in after.get('history', []) if item.get('event') == 'approved']
+            if (after['id'] != args.case or len(approvals) != 1 or len(events) != 1
+                    or events[0].get('comment') != report['approval_comment']
+                    or not events[0].get('command_id') or events[0]['command_id'] != approvals[0].get('command_id')):
+                raise RuntimeError('Could not match the timed-out approval to this case history; do not resend')
+            entry.update(state='confirmed_from_case_history', command_id=events[0]['command_id'], finished_utc=utc())
+            save(args.report, report)
         if args.check == 'cancel':
             # The new review flow uses the same output path in silver and gold.
             if storage.get_blob_client(args.gold_container, before['silver_path']).exists():

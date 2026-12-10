@@ -319,6 +319,12 @@ Reports retain the before/after record, command times, HTTP status and live buil
 setting and complete command receipts. A pending 202 is followed by bounded GETs
 until its command ID appears in history before a dependent check proceeds. This
 does not test immediate duplicate-409 behavior while the first receipt is pending.
+The restart check writes a unique comment on its approval. If reading the POST
+response times out, the report retains the timeout and the CLI reads the case
+until the original deadline. It can finish when the completed case has one
+approval, the history comment and command ID match that approval, and the gold
+blob belongs to the case. The HTTP status remains unknown. If confirmation is
+incomplete, use the report's case ID and approval comment for read-only inspection.
 The retry check additionally reads Durable activity history. Each command
 is journaled before submission. An existing report refuses a second run; reconcile
 the saved case and command receipts after an interruption. Cancel cannot undo an
