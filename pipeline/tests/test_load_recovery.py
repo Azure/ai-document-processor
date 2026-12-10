@@ -1,0 +1,190 @@
+import copy
+import hashlib
+import json
+from types import SimpleNamespace
+from pathlib import Path
+import pytest
+from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
+import loadTestJournal as recovery
+from reviewLoadTest import COUNT
+
+
+@pytest.fixture
+def journal(tmp_path, monkeypatch):
+    run_id = 'load-0123456789ab'
+    report = {'schema': 2, 'run_id': run_id, 'count': COUNT,
+              'names': recovery.expected_names(run_id, COUNT), 'uploads': {}, 'approvals': {},
+              'url': 'https://example.invalid/api', 'storage': 'synthetic', 'function_app': 'synthetic',
+              'resource_group': 'synthetic', 'tenant': 'synthetic', 'subscription': 'synthetic'}
+    def invoice(folder, index, prefix):
+        folder.mkdir(exist_ok=True)
+        (folder / f'{prefix}-{index:03d}.pdf').write_bytes(f'original-{index}'.encode())
+    monkeypatch.setattr(recovery, 'make_invoice', invoice)
+    result = recovery.Journal(tmp_path / 'load.json', report)
+    result.save()
+    return result
+
+
+class Blob:
+    def __init__(self, outcome=None):
+        self.body, self.etag, self.uploads = None, 'original-etag', 0
+        self.outcome = outcome
+
+    def upload_blob(self, content, overwrite):
+        assert overwrite is False
+        self.uploads += 1
+        self.body = content.read()
+        if self.outcome == 'lost-reply':
+            self.outcome = None
+            raise TimeoutError('reply lost after commit')
+        return {'etag': self.etag}
+
+    def get_blob_properties(self):
+        if self.outcome == 'denied-read':
+            raise HttpResponseError('NSP InboundDenied')
+        if self.body is None:
+            raise ResourceNotFoundError('absent')
+        return SimpleNamespace(etag=self.etag)
+
+    def download_blob(self, **kwargs):
+        assert kwargs['etag'] == self.etag
+        return SimpleNamespace(readall=lambda: self.body)
+
+
+def storage(blob):
+    return SimpleNamespace(get_blob_client=lambda container, name: blob)
+
+
+def test_exact_3000_names_and_target_are_required(journal):
+    args = SimpleNamespace(journal=journal.path, url=journal.report['url'], storage='synthetic',
+                           app='synthetic', resource_group='synthetic', tenant='synthetic', subscription='synthetic')
+    assert len(set(recovery.read_resume(args, COUNT)['names'])) == 3000
+    args.app = 'different'
+    with pytest.raises(ValueError, match='target differs'):
+        recovery.read_resume(args, COUNT)
+    args.app = 'synthetic'
+    journal.report['names'][0] = 'owner-do-not-touch.pdf'
+    journal.save()
+    with pytest.raises(ValueError, match='Reserved names changed'):
+        recovery.read_resume(args, COUNT)
+
+
+def test_upload_lost_reply_is_reconciled_without_resubmission(journal):
+    name, blob = journal.report['names'][0], Blob('lost-reply')
+    with pytest.raises(TimeoutError):
+        journal.upload(storage(blob), 1, name)
+    original = (journal.path.parent / journal.report['run_id'] / Path(name).name).read_bytes()
+    restored = recovery.Journal(journal.path, json.loads(journal.path.read_text()))
+    restored.upload(storage(blob), 1, name)
+    assert blob.uploads == 1
+    assert restored.report['uploads'][name]['etag'] == 'original-etag'
+    assert restored.report['uploads'][name]['sha256'] == hashlib.sha256(original).hexdigest()
+    assert restored.report['uploads'][name]['case_id'] == recovery.case_id(name, 'original-etag')
+
+
+def test_denied_reconciliation_is_unknown_and_never_overwrites(journal):
+    name, blob = journal.report['names'][0], Blob('lost-reply')
+    with pytest.raises(TimeoutError):
+        journal.upload(storage(blob), 1, name)
+    blob.outcome = 'denied-read'
+    with pytest.raises(HttpResponseError):
+        journal.upload(storage(blob), 1, name)
+    assert blob.uploads == 1
+    assert journal.report['uploads'][name]['state'] == 'submitting'
+
+
+@pytest.mark.parametrize('change', ['bytes', 'etag', 'local', 'removed'])
+def test_replaced_or_missing_inputs_refuse_continuation(journal, change):
+    name, blob = journal.report['names'][0], Blob()
+    journal.upload(storage(blob), 1, name)
+    if change == 'bytes':
+        blob.body = b'replaced'
+    elif change == 'etag':
+        blob.etag = 'replacement-etag'
+    elif change == 'local':
+        (journal.path.parent / journal.report['run_id'] / Path(name).name).write_bytes(b'changed')
+    else:
+        blob.body = None
+    with pytest.raises(ValueError):
+        journal.upload(storage(blob), 1, name)
+    assert blob.uploads == 1
+
+
+@pytest.mark.parametrize('status', [202, 'pending-202', 503, 'lost-reply'])
+def test_approval_never_repeats_an_ambiguous_or_acknowledged_post(journal, status):
+    name, blob = journal.report['names'][0], Blob()
+    journal.upload(storage(blob), 1, name)
+    identifier = journal.report['uploads'][name]['case_id']
+    calls = []
+    def request(*args):
+        calls.append(args)
+        if status == 'lost-reply':
+            raise TimeoutError('approval reply lost')
+        return SimpleNamespace(status_code=202 if status == 'pending-202' else status,
+            text=json.dumps({'command_id': 'receipt', 'accepted': True,
+                             'confirmation': 'pending' if status == 'pending-202' else 'recorded'}))
+    client = SimpleNamespace(request=request)
+    record = {'id': identifier, 'document_name': name}
+    if status == 'lost-reply':
+        with pytest.raises(TimeoutError):
+            journal.approve(client, record)
+    else:
+        journal.approve(client, record)
+    restored = recovery.Journal(journal.path, json.loads(journal.path.read_text()))
+    restored.approve(client, record)
+    assert len(calls) == 1
+    assert restored.approval_counts() == {'pending_confirmation_responses': int(status == 'pending-202'),
+                                         'http_503_responses': int(status == 503),
+                                         'http_response_unknown': int(status == 'lost-reply')}
+    with pytest.raises(ValueError, match='outside reserved'):
+        restored.approve(client, {'id': 'protected-owner-case', 'document_name': 'owner-do-not-touch.pdf'})
+    assert len(calls) == 1
+
+
+def test_case_ids_are_bound_to_original_name_and_etag(journal):
+    names = journal.report['names']
+    ids = {recovery.case_id(name, f'etag-{index}') for index, name in enumerate(names)}
+    assert len(ids) == 3000
+    assert recovery.case_id(names[0], 'etag-0') != recovery.case_id(names[0], 'changed')
+    snapshot = copy.deepcopy(journal.report)
+    with pytest.raises(ValueError, match='outside reserved'):
+        journal.upload(storage(Blob()), 1, 'owner-do-not-touch.pdf')
+    assert journal.report == snapshot
+
+
+def test_history_counts_writes_that_never_created_a_review_record(journal):
+    observations = {}
+    for index, name in enumerate(journal.report['names']):
+        identifier = recovery.case_id(name, f'etag-{index}')
+        journal.report['uploads'][name] = {'case_id': identifier, 'etag': f'etag-{index}'}
+        events = [{'EventType': 'ExecutionStarted'}]
+        if index == 0:
+            events += [{'EventType': 'TaskFailed', 'FunctionName': 'updateReview'}] * 5
+        elif index == 1:
+            events += [{'EventType': 'TaskFailed', 'FunctionName': 'callAoai'}]
+        events += [{'EventType': 'ExecutionCompleted'}]
+        observations[identifier] = {'http_status': 200, 'raw_file': f'{identifier}.json', 'body': {
+            'instanceId': identifier, 'runtimeStatus': 'Failed' if index == 0 else 'Completed', 'historyEvents': events,
+            'input': json.dumps({'container': 'bronze', 'name': 'bronze/' + name, 'source_etag': f'etag-{index}'})}}
+    result = recovery.summarize_histories(journal.report, observations)
+    assert result['record_write_failed_attempts'] == 5
+    assert result['record_write_affected_cases'] == 1
+    assert result['other_failed_activity_attempts_observed'] == 1
+    assert len(result['input_history_mapping']) == 3000
+    assert len(result['failed_durable_instance_ids']) == 1
+    observations.pop(next(iter(observations)))
+    incomplete = recovery.summarize_histories(journal.report, observations)
+    assert incomplete['record_write_failed_attempts'] is None
+    assert incomplete['record_write_affected_cases'] is None
+    assert len(incomplete['unresolved_history_names']) == 1
+
+
+def test_unknown_history_function_or_running_case_does_not_report_zero(journal):
+    name = journal.report['names'][0]
+    identifier = recovery.case_id(name, 'etag')
+    journal.report['uploads'][name] = {'case_id': identifier, 'etag': 'etag'}
+    observations = {identifier: {'http_status': 200, 'body': {'instanceId': identifier, 'runtimeStatus': 'Running',
+        'historyEvents': [{'EventType': 'ExecutionStarted'}, {'EventType': 'TaskFailed'}]}}}
+    result = recovery.summarize_histories(journal.report, observations)
+    assert result['record_write_failed_attempts'] is None
+    assert len(result['unresolved_history_names']) == 3000

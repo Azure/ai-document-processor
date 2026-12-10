@@ -75,6 +75,12 @@ defaults to `false`. Durable input and output tracing is disabled by default.
 Deployments can select the correct role-assignment principal type for a service
 principal or managed identity. User deployments retain their existing default.
 
+The load tool can continue its existing 3,000-document journal after interruption.
+It verifies original input bytes and ETags, retains complete API receipts, and
+does not resend an ambiguous approval. Pending 202, legacy HTTP 503 and unknown
+outcomes are separate counts. Record-write failure counts require complete Durable history
+reconciliation; review-API coverage alone cannot establish them.
+
 The optional private-network VM bootstraps from an explicit repository and
 commit, selects its assigned managed identity, and bounds unattended commands.
 It verifies its Azure VM metadata and leaves any restart outside the extension.
@@ -91,6 +97,8 @@ The release also adds a synthetic invoice evaluation set, field scoring, output
 path preservation, content logging controls, dependency upgrades, duplicate-start
 coordination, replacement handling, retention and audit sampling. Deployment hooks
 can run a live evaluation without accepting prompts or hiding failed checks.
+Operator tools cover paged review listing, reviewed-case export, four smoke
+checks and one journaled 3,000-document load run.
 
 Local tests and template compilation do not establish Azure acceptance. The later
 authentication, hardening and verification changes have not been deployed or

@@ -105,3 +105,23 @@ New data storage accounts receive a lifecycle policy deleting base blobs under
 without modification. For a reused account, merge these prefixes into its existing
 policy deliberately; the template does not replace a reused account's policy.
 This is a fallback for interrupted checks, not proof of immediate cleanup.
+
+## Export reviewed examples
+
+Set `REVIEW_URL` to the function's `/api` URL and exactly one of `FUNCTION_KEY` or
+`REVIEW_ACCESS_TOKEN`. The CLI identity must have blob read permission in the
+explicit storage account. Export requires read access to the review API.
+
+```sh
+python scripts/exportReviewedCases.py --output reviewed-candidates --timeout-seconds 600
+```
+
+The identity and storage arguments use the same environment variables as evaluation.
+Each completed person-approved case produces a source document and an expected JSON
+file, named by case ID. The export report lists partial failures; an overwritten
+source returns 409 rather than silently exporting the wrong version. Inspect pairs
+before copying approved examples into a private golden set. Export never changes
+the shipped golden set. Its default output directory is ignored by Git.
+
+The synthetic set is small and the model is not perfectly repeatable. Passing it
+does not measure customer accuracy, and a minutes-long test is not a multi-day soak.

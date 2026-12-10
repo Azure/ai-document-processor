@@ -292,3 +292,77 @@ Durable status as well before an unsafe deployment. Activity-only changes and
 rules for new cases do not reorder an existing orchestration's saved history.
 
 See [reviewMonitoring.md](reviewMonitoring.md) for event and correction queries.
+# Live verification tools
+
+These commands require a disposable test deployment, synthetic inputs, a valid
+CLI identity in the explicit tenant/subscription, and the environment variables
+documented in `docs/evaluation.md`. Run through any identity guard required by your
+environment. They have not been exercised on the later preview code in Azure.
+
+`scripts/reviewSmokeTest.py` operates on an existing case, so its report can show
+the exact instance before and after a command. Use a different synthetic case for
+each check. Restart, correction and cancel start in `awaiting_review`. Use one
+approval per case. The retry check starts in `needs_attention` after five failed
+`releaseReview` attempts against a missing container. Configure that container
+before ingesting the case, and restore the release setting afterward. Never use an
+existing container as the fault. Replace the uppercase values with your test IDs:
+
+```sh
+python scripts/reviewSmokeTest.py --case CASE_ID --check restart --app APP --resource-group GROUP --report eval-reports/restart.json
+python scripts/reviewSmokeTest.py --case CASE_ID --check correction --corrected corrected.json --app APP --resource-group GROUP --report eval-reports/correction.json
+python scripts/reviewSmokeTest.py --case CASE_ID --check retry --repair-container MISSING_CONTAINER --app APP --resource-group GROUP --report eval-reports/retry.json
+python scripts/reviewSmokeTest.py --case CASE_ID --check cancel --app APP --resource-group GROUP --report eval-reports/cancel.json
+```
+
+`corrected.json` contains the complete output with a deliberate field correction.
+Reports retain the before/after record, command times, HTTP status and live build
+setting and complete command receipts. A pending 202 is followed by bounded GETs
+until its command ID appears in history before a dependent check proceeds. This
+does not test immediate duplicate-409 behavior while the first receipt is pending.
+The retry check additionally reads Durable activity history. Each command
+is journaled before submission. An existing report refuses a second run; reconcile
+the saved case and command receipts after an interruption. Cancel cannot undo an
+activity already in flight. These checks are not a substitute for a real reviewer
+using the browser page or for a multi-day waiting test.
+
+For load testing, set review mode to `always`, one approval, an expiry of at least
+two hours, and release to `gold`. Confirm the live worker has these settings before
+starting. The test does not change them for you. It uploads exactly 3,000 synthetic
+invoices, verifies distinct case coverage across API pages, approves with a bounded
+worker pool and checks 3,000 gold metadata case IDs. It records time to all waiting,
+list response time, time to approve all and cases that needed attention.
+
+```sh
+python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --timeout-seconds 3600 --journal eval-reports/load.json
+```
+
+The journal reserves the run before its first upload and each approval before its
+POST. A timeout produces an incomplete report, never a smaller passing load. A
+delayed acknowledgement is reconciled by reading state, not resending an approval.
+An existing journal prevents another load reservation. After interruption, retain
+the journal, input directory and receipt directory together. Continue that same
+run with the same target arguments and `--resume`; each segment is bounded to at
+most 3,600 seconds. If your environment has a separate reservation guard, use its
+authorized continuation procedure for the existing reservation.
+
+```sh
+python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --timeout-seconds 3600 --journal eval-reports/load.json --resume
+```
+
+Continuation checks the original bytes and ETags, and never overwrites an input.
+An uncertain upload is read back before conditional creation of the same bytes.
+An approval already recorded as submitting is never sent again, even if the case
+still appears waiting; a lost reply remains unknown until state is reconciled.
+Pending-confirmation 202 responses, legacy HTTP 503 responses and unknown HTTP
+outcomes are counted separately. A 202 alone is not completion; final case status
+and gold metadata still have to reconcile. Timings
+include time between segments. The tool leaves synthetic artifacts for inspection
+and does not purge unrelated data or reduce the 3,000-document count.
+
+API coverage cannot detect a failed review-record write before the first record
+exists. The journal therefore leaves record-write failure counts unknown until
+the reserved source ETags and derived instance IDs are reconciled with complete
+Durable histories. Retain those histories and relevant telemetry for the exact
+run prefix, reporting failed `updateReview` attempts, distinct affected cases,
+other failed activities and unreadable/missing state separately. No load result
+is claimed for this preview.

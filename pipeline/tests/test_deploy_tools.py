@@ -7,6 +7,9 @@ import time
 from types import SimpleNamespace
 import pytest
 from deployHooks import Commands, deploy, provision
+from exportReviewedCases import export
+from reviewTestSupport import coverage
+from reviewLoadTest import validate_rules
 from pipelineUtils.blob_trigger import blob_trigger_source
 
 
@@ -394,3 +397,32 @@ def test_console_bound_hook_commands_keep_stdin_closed_and_secrets_captured(caps
             "import sys; print('SECRET'); print('SECRET', file=sys.stderr); sys.exit(1)"], secret=True)
     captured = capsys.readouterr()
     assert 'SECRET' not in str(error.value) + captured.out + captured.err
+
+
+def test_load_coverage_reports_missing_and_duplicate_documents():
+    records = [{'id': 'one', 'document_name': 'a'}, {'id': 'two', 'document_name': 'a'}]
+    assert coverage(records, ['a', 'b']) == {'missing': ['b'], 'duplicates': {'a': ['one', 'two']}, 'case_count': 2}
+    with pytest.raises(ValueError, match='always'):
+        validate_rules({'mode': 'rules'})
+    with pytest.raises(ValueError, match='one approval'):
+        validate_rules({'mode': 'always', 'approvals_required': 2})
+    validate_rules({'mode': 'always', 'approvals_required': 1, 'timeout_hours': 2})
+
+
+def test_export_writes_only_person_approved_pairs_and_reports_changed_sources(tmp_path):
+    records = [
+        {'id': 'one', 'released_by': 'person', 'approvals': [{}], 'document_name': 'a.pdf',
+         'gold_container': 'gold', 'gold_path': 'a-output.json'},
+        {'id': 'two', 'released_by': 'rule'},
+        {'id': 'three', 'released_by': 'person', 'approvals': [{}], 'document_name': 'b.pdf'},
+    ]
+    api = SimpleNamespace(records=lambda _: iter(records), request=lambda method, path:
+        SimpleNamespace(status_code=409 if 'three' in path else 200, content=b'synthetic-pdf'))
+    storage = SimpleNamespace(get_blob_client=lambda *args: SimpleNamespace(download_blob=lambda:
+        SimpleNamespace(readall=lambda: b'{"total": 12}')))
+    assert export(api, storage, tmp_path) == 2
+    assert json.loads((tmp_path / 'one.expected.json').read_text()) == {'total': 12}
+    assert (tmp_path / 'one.pdf').read_bytes() == b'synthetic-pdf'
+    assert not (tmp_path / 'two.expected.json').exists()
+    assert not (tmp_path / 'three.pdf').exists()
+    assert json.loads((tmp_path / 'export-report.json').read_text())['failed'][0]['case_id'] == 'three'

@@ -1,0 +1,162 @@
+"""One 3,000-document test with a journal. Never automatically repeat a submission."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+from pathlib import Path
+import sys
+import time
+import uuid
+import yaml
+from reviewClient import ReviewClient
+from deployHooks import Commands, azure
+from reviewTestSupport import parser, clients, save, utc, bounded_wait, run_records, coverage
+from loadTestJournal import CaptureSession, Journal, elapsed, exclusive, expected_names, read_resume
+
+COUNT = 3000
+
+
+def validate_rules(rules):
+    if rules.get('mode') != 'always' or rules.get('approvals_required', 1) != 1 or rules.get('timeout_hours', 72) < 2:
+        raise ValueError('Load test requires mode always, one approval and at least two hours before expiry')
+
+
+def run(args):
+    with exclusive(args.journal):
+        return run_locked(args)
+
+
+def run_locked(args):
+    resume = getattr(args, 'resume', False)
+    if args.journal.exists() and not resume:
+        raise ValueError('Journal exists. Reconcile its blob names and command receipts; do not start a second load run')
+    report = read_resume(args, COUNT) if resume else None
+    if not 1 <= args.workers <= 16:
+        raise ValueError('Approval workers must be 1 through 16')
+    if not 1 <= args.timeout_seconds <= 3600:
+        raise ValueError('Each load segment must be bounded to 1 through 3600 seconds')
+    api, storage = clients(args)
+    rules = yaml.safe_load(storage.get_blob_client('prompts', 'review.yaml').download_blob().readall())['review']
+    validate_rules(rules)
+    live = azure(Commands(120), {'AZURE_SUBSCRIPTION_ID': args.subscription}, [
+        'functionapp', 'config', 'appsettings', 'list', '-g', args.resource_group, '-n', args.app,
+        '--query', "[?name=='BUILD_COMMIT' || name=='HUMAN_REVIEW_ENABLED' || name=='RELEASE_CONTAINER'].{name:name,value:value}"])
+    settings = {item['name']: item['value'] for item in live}
+    if not settings.get('BUILD_COMMIT') or settings.get('HUMAN_REVIEW_ENABLED', '').lower() != 'true' or settings.get('RELEASE_CONTAINER', 'gold') != 'gold':
+        raise ValueError('Load test requires a live BUILD_COMMIT, review enabled and release container gold')
+    if report and report['build_commit'] != settings['BUILD_COMMIT']:
+        raise ValueError('Live BUILD_COMMIT changed since the load reservation')
+    run_id = report['run_id'] if report else 'load-' + uuid.uuid4().hex[:12]
+    prefix = run_id + '/'
+    names = expected_names(run_id, COUNT)
+    if report is None:
+        report = {'schema': 2, 'run_id': run_id, 'utc': utc(), 'count': COUNT, 'state': 'reserved',
+                  'url': args.url, 'storage': args.storage, 'names': names, 'uploads': {}, 'approvals': {},
+                  'tenant': args.tenant, 'subscription': args.subscription, 'segments': [], 'errors': [],
+                  'record_write_failed_attempts': None, 'record_write_affected_cases': None,
+                  'build_commit': settings['BUILD_COMMIT'], 'resource_group': args.resource_group, 'function_app': args.app}
+        args.journal.parent.mkdir(parents=True, exist_ok=True)
+        # Exclusive reservation precedes every upload. A crash leaves enough names to reconcile.
+        with args.journal.open('x', encoding='utf-8') as handle:
+            json.dump(report, handle, indent=2)
+    journal = Journal(args.journal, report)
+    segment = {'started_utc': utc(), 'timeout_seconds': args.timeout_seconds, 'resume': resume}
+    report['segments'].append(segment)
+    api.session = CaptureSession(api.session, journal)
+    journal.save()
+    try:
+        for index, name in enumerate(names, 1):
+            if time.monotonic() >= api.deadline:
+                raise TimeoutError('Upload deadline elapsed')
+            journal.upload(storage, index, name)
+            if index % 25 == 0:
+                print(f'Uploaded {index}/{COUNT}', flush=True)
+            save(args.journal, report)
+        attention = set(report.get('attention_case_ids', []))
+        while 'case_ids' not in report:
+            listed = time.monotonic()
+            records = run_records(api, prefix)
+            report['last_list_seconds'] = time.monotonic() - listed
+            check = coverage(records, names)
+            attention.update(item['id'] for item in records if item['status'] == 'needs_attention')
+            report.update(coverage=check, attention_count=len(attention), attention_case_ids=sorted(attention), state='waiting')
+            save(args.journal, report)
+            print(f"Waiting coverage {check['case_count']}/{COUNT}; attention {len(attention)}", flush=True)
+            if check['duplicates']:
+                raise RuntimeError('Duplicate cases detected')
+            if not check['missing'] and len(records) == COUNT and all(item['status'] == 'awaiting_review' for item in records):
+                break
+            if any(item['status'] in ('cancelled', 'expired', 'rejected', 'completed') for item in records):
+                raise RuntimeError('A case reached an unexpected terminal state before approval')
+            bounded_wait(api, 10)
+        if 'case_ids' not in report:
+            expected = {entry['case_id'] for entry in report['uploads'].values()}
+            if {item['id'] for item in records} != expected:
+                raise RuntimeError('Review case IDs differ from reserved source ETags')
+            report.update(seconds_to_all_waiting=elapsed(report['utc']), case_ids=sorted(expected))
+            save(args.journal, report)
+        if set(report['case_ids']) != {entry['case_id'] for entry in report['uploads'].values()}:
+            raise ValueError('Reserved case IDs changed')
+        records = run_records(api, prefix)
+        if coverage(records, names)['missing'] or {item['id'] for item in records} != set(report['case_ids']):
+            raise RuntimeError('Case coverage changed before approval continuation')
+        report.setdefault('approval_started_utc', utc())
+        save(args.journal, report)
+
+        def approve(record):
+            remaining = api.deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Approval segment deadline elapsed before submission')
+            client = ReviewClient(args.url, remaining)
+            client.session = CaptureSession(client.session, journal)
+            if record['id'] not in report['approvals'] and record['status'] != 'awaiting_review':
+                raise RuntimeError('Unsubmitted approval is no longer awaiting review')
+            journal.approve(client, record)
+            # Pending 202 (or legacy 503) is not completion. Poll state, never resend.
+
+        with ThreadPoolExecutor(max_workers=args.workers) as pool:
+            futures = [pool.submit(approve, record) for record in records]
+            for future in as_completed(futures):
+                future.result()
+        while True:
+            completed = run_records(api, prefix)
+            attention.update(item['id'] for item in completed if item['status'] == 'needs_attention')
+            report['attention_count'] = len(attention)
+            report['attention_case_ids'] = sorted(attention)
+            report.update(journal.approval_counts())
+            save(args.journal, report)
+            print(f"Completed {sum(item['status'] == 'completed' for item in completed)}/{COUNT}; attention {len(attention)}", flush=True)
+            if len(completed) == COUNT and all(item['status'] == 'completed' for item in completed):
+                break
+            bounded_wait(api, 10)
+        blobs = list(storage.get_container_client('gold').list_blobs(name_starts_with=prefix, include=['metadata']))
+        released = [blob.metadata.get('case_id') for blob in blobs]
+        if len(blobs) != COUNT or set(released) != set(report['case_ids']) or len(set(released)) != COUNT:
+            raise RuntimeError('Gold count or case ID coverage differs from the 3,000 submitted documents')
+        journal.receipt('gold-list', blobs=[{'name': blob.name, 'metadata': blob.metadata, 'etag': blob.etag} for blob in blobs])
+        report.update(state='complete', gold_count=len(blobs), seconds_to_approve_all=elapsed(report['approval_started_utc']),
+                      total_seconds=elapsed(report['utc']), finished_utc=utc(), **journal.approval_counts())
+        # API records cannot reveal a failed write before the first record. Collect Durable histories separately.
+        report['record_write_observation'] = 'UNKNOWN until all reserved Durable histories are reconciled'
+        return 0
+    except Exception as error:
+        error_text = type(error).__name__ + ': ' + str(error)
+        report['errors'].append({'utc': utc(), 'error': error_text})
+        report.update(state='incomplete', error=error_text, finished_utc=utc(), **journal.approval_counts())
+        raise
+    finally:
+        segment['finished_utc'] = utc()
+        save(args.journal, report)
+        print(json.dumps({key: value for key, value in report.items() if key not in ('uploads', 'approvals', 'names', 'case_ids')}, indent=2))
+
+
+if __name__ == '__main__':
+    options = parser(__doc__)
+    options.add_argument('--journal', type=Path, default=Path('eval-reports/load.json'))
+    options.add_argument('--resume', action='store_true', help='Continue the same journal; never reserve a new run or resend an approval')
+    options.add_argument('--workers', type=int, default=8)
+    options.add_argument('--app', required=True)
+    options.add_argument('--resource-group', required=True)
+    try:
+        sys.exit(run(options.parse_args()))
+    except Exception as error:
+        print(f'Load test incomplete: {type(error).__name__}: {error}', file=sys.stderr)
+        sys.exit(2)
