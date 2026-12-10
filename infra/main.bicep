@@ -39,6 +39,10 @@ param aoaiLocation string = ''
 // This handles the case where azd passes an empty string when AOAI_LOCATION is not set.
 var _aoaiLocation = !empty(aoaiLocation) ? aoaiLocation : location
 
+@description('Capacity of the existing gpt-5-mini GlobalStandard deployment. Match available regional quota.')
+@minValue(1)
+param openaiDeploymentCapacity int = 100
+
 @description('Network isolation? If yes it will create the private endpoints.')
 @allowed([false, true])
 param networkIsolation bool
@@ -104,6 +108,11 @@ param principalId string = ''
 @allowed(['User', 'ServicePrincipal'])
 param principalType string = 'User'
 
+@description('Private App Configuration seed identity. Empty uses the jump VM identity when deployed, otherwise principalId.')
+param appConfigProvisioningPrincipalId string = ''
+@allowed(['User', 'ServicePrincipal'])
+param appConfigProvisioningPrincipalType string = principalType
+
 @description('The name of the Zero Trust VM. If left empty, a random name will be generated.')
 param ztVmName string = ''
 var _ztVmName = !empty(ztVmName) ? ztVmName : 'vm-${take(suffix, 12)}'
@@ -131,6 +140,13 @@ param vmImageVersion string = 'latest'
 @allowed([false, true])
 param vmAntiMalware bool = true
 
+@description('GitHub owner/repository for the test VM bootstrap and checkout. Required with vmSourceCommit when deploying the VM.')
+param vmSourceRepository string = 'Azure/ai-document-processor'
+
+@description('Full 40-character Git commit for the test VM bootstrap and checkout. Set before deploying the VM; branches are not accepted by the installer.')
+@maxLength(40)
+param vmSourceCommit string = ''
+
 // flag that indicates if we're reusing a vnet
 var _vnetReuse = _azureReuseConfig.?vnetReuse
 
@@ -156,6 +172,16 @@ param userPrincipalType string = principalType
 @allowed(['Dedicated', 'FlexConsumption'])
 param functionAppHostPlan string
 
+@description('EventGrid is the default. Private automatic ingestion requires Dedicated and LogsAndContainerScan.')
+@allowed(['EventGrid', 'LogsAndContainerScan'])
+param blobTriggerSource string = 'EventGrid'
+@description('Optional separate hosting plan name. Empty preserves the existing generated name.')
+param hostingPlanNameOverride string = ''
+@description('Optional separate app name. Empty preserves the existing generated name; an alternate app gets distinct host and Durable hub IDs.')
+param processingFunctionAppNameOverride string = ''
+@description('Keep an existing Flex appServices subnet delegation; integrate the alternate Dedicated app with appIntSubnet instead.')
+param preserveFlexIntegration bool = false
+
 @description('Enable storage account key access for local development. Should be false in production.')
 param allowStorageKeyAccess bool = false
 
@@ -166,8 +192,9 @@ var openaiApiVersion = '2024-10-21'
 var openaiModel = 'gpt-5-mini'
 var functionRuntime = 'python'
 
-var hostingPlanName = '${abbrs.compute.appServicePlan}${suffix}'
-var processingFunctionAppName = '${abbrs.compute.functionApp}processing-${suffix}'
+var hostingPlanName = empty(hostingPlanNameOverride) ? '${abbrs.compute.appServicePlan}${suffix}' : hostingPlanNameOverride
+var processingFunctionAppName = empty(processingFunctionAppNameOverride) ? '${abbrs.compute.functionApp}processing-${suffix}' : processingFunctionAppNameOverride
+var alternateAppHubName = 'Hub${uniqueString(processingFunctionAppName)}'
 var storageAccountName = '${abbrs.storage.storageAccount}${suffix}data'
 var funcStorageName = '${abbrs.storage.storageAccount}${suffix}func'
 var keyVaultName = '${abbrs.security.keyVault}${suffix}'
@@ -211,7 +238,8 @@ var _azureFileStorageAccountPe = !empty(azureFileStorageAccountPe) ? azureFileSt
 
 @description('The name of the Azure Storage Account Private Endpoint. If left empty, a random name will be generated.')
 param processingFuncAppPe string = ''
-var _processingfunctionAppPe = !empty(processingFuncAppPe) ? processingFuncAppPe : 'func-proc-${abbrs.networking.privateEndpoint}${suffix}'
+var _processingfunctionAppPe = !empty(processingFuncAppPe) ? processingFuncAppPe : empty(processingFunctionAppNameOverride)
+  ? 'func-proc-${abbrs.networking.privateEndpoint}${suffix}' : 'func-proc-${abbrs.networking.privateEndpoint}${uniqueString(processingFunctionAppName)}'
 
 @description('The name of the Azure Key Vault Private Endpoint. If left empty, a random name will be generated.')
 param azureKeyvaultPe string = ''
@@ -298,7 +326,13 @@ module logAnalyticsPe './modules/network/private-endpoint.bicep' = if (_networkI
     subnetId: _networkIsolation?vnet.outputs.aiSubId:''
     serviceId: azureMonitorPrivateLinkScope.outputs.id
     groupIds: ['azuremonitor']
-    dnsZoneId: _networkIsolation?azMonitorDnsZone.outputs.id:''
+    dnsZoneIds: (_networkIsolation && !_vnetReuse) ? [
+      azMonitorDnsZone.outputs.id
+      omsInsightsDnsZone.outputs.id
+      odsInsightsDnsZone.outputs.id
+      automationDnsZone.outputs.id
+      blobDnsZone.outputs.id
+    ] : []
   }
 }
 
@@ -670,15 +704,14 @@ module reviews './modules/db/reviews.bicep' = {
 // Note: baseName max 12 chars, so using substring of suffix
 var aiFoundryBaseName = substring(suffix, 0, 12)
 
-module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
+module aiFoundry './modules/ai/ai-foundry.bicep' = {
   name: 'aiFoundryDeployment'
   params: {
     // Required: baseName is used for naming resources (max 12 chars)
     baseName: aiFoundryBaseName
     
-    // includeAssociatedResources: false means we don't want AVM to create 
-    // Key Vault, Storage, CosmosDB, AI Search - we have our own
-    includeAssociatedResources: false
+    // Key Vault, Storage, CosmosDB and AI Search remain separately managed.
+    publicNetworkAccess: _networkIsolation ? 'Disabled' : 'Enabled'
     
     // AI Foundry configuration with location and networking
     aiFoundryConfiguration: {
@@ -687,16 +720,9 @@ module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
       location: _aoaiLocation
       // Keep API key authentication enabled for local development
       disableLocalAuth: false
-      // networking / privateEndpointSubnetResourceId intentionally omitted here.
-      // The AVM module creates the Private Endpoint in the SAME deployment as the account,
-      // which causes a race condition: ARM reports the account "Done" while its internal
-      // provisioningState is still "Accepted", making the PE creation fail with
-      // AccountProvisioningStateInvalid. The PE is instead created in a dedicated
-      // module (aiFoundryPe) below, with an explicit dependsOn to run sequentially.
+      // The private endpoint is created by aiFoundryPe after this account and its
+      // model deployments finish, avoiding AccountProvisioningStateInvalid.
     }
-    
-    // Do NOT pass privateEndpointSubnetResourceId here — see comment above.
-    privateEndpointSubnetResourceId: ''
     
     // Model deployments - using correct AVM schema
     aiModelDeployments: [
@@ -709,7 +735,7 @@ module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
         }
         sku: {
           name: 'GlobalStandard'
-          capacity: 100
+          capacity: openaiDeploymentCapacity
         }
       }
     ]
@@ -754,7 +780,7 @@ module vnet './modules/network/vnet.bicep' = if (_networkIsolation && !_vnetReus
     vnetAddress: _vnetAddress
     appServicePlanId: hostingPlan.outputs.resourceId
     appServicePlanName: hostingPlan.outputs.name
-    functionAppHostPlan: functionAppHostPlan
+    functionAppHostPlan: preserveFlexIntegration ? 'FlexConsumption' : functionAppHostPlan
   }
 }
 
@@ -824,7 +850,12 @@ module appConfig './modules/app_config/appconfig.bicep' = {
     //timestamp: ''
     //subnetId: (_networkIsolation && !_vnetReuse)?vnet.outputs.appIntSubId:''
     //uaiId: ''  //uaiAppConfig.id
-    publicNetworkAccess: 'Enabled'
+    publicNetworkAccess: _networkIsolation ? 'Disabled' : 'Enabled'
+    provisioningPrincipalId: !empty(appConfigProvisioningPrincipalId) ? appConfigProvisioningPrincipalId
+      : (_deployVM && _networkIsolation) ? testVmUAI.outputs.principalId : principalId
+    provisioningPrincipalType: !empty(appConfigProvisioningPrincipalId) ? appConfigProvisioningPrincipalType
+      : (_deployVM && _networkIsolation) ? 'ServicePrincipal' : principalType
+    runtimePrincipalId: uaiFrontendMsi.outputs.principalId
   }
 }
 
@@ -898,6 +929,8 @@ module storage './modules/storage/storage-account.bicep' = {
     tags: tags
     publicNetworkAccess: _networkIsolation?'Disabled':'Enabled'
     allowBlobPublicAccess: false // Disable anonymous access
+    allowSharedKeyAccess: allowStorageKeyAccess
+    evalLifecycle: true
     containers: [
       { name: 'bronze', publicAccess: 'None' }
       { name: 'silver', publicAccess: 'None' }
@@ -1061,6 +1094,9 @@ module uaiFrontendMsi './modules/security/managed-identity.bicep' = {
 
 
 var commonAppSettings = {
+  BLOB_TRIGGER_SOURCE: blobTriggerSource
+  FUNCTION_APP_HOST_PLAN: functionAppHostPlan
+  AZURE_NETWORK_ISOLATION: string(_networkIsolation)
   HUMAN_REVIEW_ENABLED: string(humanReviewEnabled)
   COSMOS_DB_REVIEWS_CONTAINER: reviewContainerName
   REVIEW_CONFIG_FILE: reviewConfigFile
@@ -1120,6 +1156,10 @@ var planSpecificAppSettings = functionAppHostPlan == 'FlexConsumption'
   : dedicatedAppSettings
 
 var functionAppSettings = union(commonAppSettings, planSpecificAppSettings,
+  empty(processingFunctionAppNameOverride) ? {} : {
+    AzureFunctionsWebHost__hostid: 'host${uniqueString(processingFunctionAppName)}'
+    AzureFunctionsJobHost__extensions__durableTask__hubName: alternateAppHubName
+  },
   empty(reviewAuthSecretUri) ? {} : { REVIEW_AUTH_CLIENT_SECRET: '@Microsoft.KeyVault(SecretUri=${reviewAuthSecretUri})' },
   empty(reviewNotifySecretUri) ? {} : { REVIEW_NOTIFY_URL: '@Microsoft.KeyVault(SecretUri=${reviewNotifySecretUri})' })
 
@@ -1162,7 +1202,7 @@ module processingFunctionApp 'br/public:avm/res/web/site:0.16.0' = {
         version: '3.11'
       }
     } : null
-    virtualNetworkSubnetId: _networkIsolation?vnet.outputs.appServicesSubId:''
+    virtualNetworkSubnetId: !_networkIsolation ? '' : preserveFlexIntegration ? vnet.outputs.appIntSubId : vnet.outputs.appServicesSubId
     siteConfig: {
       alwaysOn: (functionAppHostPlan != 'FlexConsumption') ? true: null
       linuxFxVersion: (functionAppHostPlan != 'FlexConsumption') ? 'Python|3.11' : null
@@ -1397,7 +1437,7 @@ var appConfigDataOwnerIdentityAssignments = [
   }
 ]
 
-var allConfigDataOwnerIdentityAssignments = concat(appConfigDataOwnerIdentityAssignments, [
+var allConfigDataOwnerIdentityAssignments = _networkIsolation ? [] : concat(appConfigDataOwnerIdentityAssignments, [
   {
     principalId: uaiFrontendMsi.outputs.principalId
     roleDefinitionId: appConfigDataOwnerRole.id
@@ -1494,6 +1534,27 @@ module testVmUAI 'br/public:avm/res/managed-identity/user-assigned-identity:0.4.
   }
 }
 
+// The runner can discover this deployment; data permissions are granted separately.
+module testVmReader './modules/security/resource-group-role-assignment.bicep' = if (_deployVM && _networkIsolation) {
+  name: 'test-vm-reader'
+  params: {
+    roleAssignments: [{
+      principalId: testVmUAI.outputs.principalId
+      principalType: 'ServicePrincipal'
+      roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.general.reader)
+    }]
+  }
+}
+
+module testVmDeploymentAccess './modules/security/private-vm-access.bicep' = if (_deployVM && _networkIsolation) {
+  name: 'test-vm-deployment-access'
+  params: {
+    principalId: testVmUAI.outputs.principalId
+    functionAppName: processingFunctionApp.outputs.name
+    storageAccountName: storage.outputs.name
+  }
+}
+
 // Test VM
 module testVm 'br/public:avm/res/compute/virtual-machine:0.15.0' = if (_deployVM && _networkIsolation) {
   name: 'testVmDeployment'
@@ -1555,7 +1616,7 @@ module testVm 'br/public:avm/res/compute/virtual-machine:0.15.0' = if (_deployVM
 //   'https://raw.githubusercontent.com/Azure/GPT-RAG/refs/tags/${_manifest.tag}/infra/install.ps1'
 // ]
 var _fileUris = [
-  'https://raw.githubusercontent.com/Azure/ai-document-processor/refs/heads/main/infra/install.ps1'
+  'https://raw.githubusercontent.com/${vmSourceRepository}/${vmSourceCommit}/infra/install.ps1'
 ]
 
 
@@ -1568,10 +1629,10 @@ resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_de
     type: 'CustomScriptExtension' 
     typeHandlerVersion: '1.10'
     autoUpgradeMinorVersion: true
-    forceUpdateTag: 'alwaysRun'
+    forceUpdateTag: vmSourceCommit
     settings: {
       fileUris: _fileUris
-      commandToExecute:  'powershell.exe -ExecutionPolicy Unrestricted -File install.ps1 -AzureTenantId ${subscription().tenantId} -AzureSubscriptionId ${subscription().subscriptionId} -AzureResourceGroupName ${resourceGroup().name} -AzdEnvName ${environmentName}'
+      commandToExecute:  'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File install.ps1 -AzureTenantId ${subscription().tenantId} -AzureSubscriptionId ${subscription().subscriptionId} -AzureResourceGroupName ${resourceGroup().name} -AzdEnvName ${environmentName} -ManagedIdentityClientId ${testVmUAI.outputs.clientId} -ManagedIdentityPrincipalId ${testVmUAI.outputs.principalId} -SourceRepository ${vmSourceRepository} -SourceCommit ${vmSourceCommit}'
     }
     protectedSettings: {
       
@@ -1580,6 +1641,10 @@ resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_de
   dependsOn: [
     testVm
     testVmBastionHost
+    testVmReader
+    testVmDeploymentAccess
+    appConfig
+    appConfigPe
   ]
 }
 
@@ -1627,6 +1692,7 @@ output COSMOS_DB_ACCOUNT_NAME string = cosmos.outputs.accountName
 output COSMOS_DB_URI string = 'https://${cosmosAccountName}.documents.azure.com:443/'
 output COSMOS_DB_DATABASE_NAME string = cosmos.outputs.databaseName
 output FUNCTION_STORAGE_ACCOUNT string = procFuncStorage.outputs.name
+output TEST_VM_MANAGED_IDENTITY_CLIENT_ID string = (_deployVM && _networkIsolation) ? testVmUAI.outputs.clientId : ''
 
 // Event Grid outputs for postDeploy script
 output BRONZE_SYSTEM_TOPIC_NAME string = bronzeSystemTopicName

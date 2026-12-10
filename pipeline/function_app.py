@@ -17,7 +17,9 @@ from pipelineUtils.blob_functions import BlobMetadata, blob_service_client
 from health import bp as health_routes
 from pipelineUtils.review_start import start_case
 from maintenance import bp as maintenance_routes
+from pipelineUtils.blob_trigger import blob_trigger_source
 
+BLOB_TRIGGER_SOURCE = blob_trigger_source(os.environ)
 config = Configuration()
 
 # NEXT_STAGE = config.get_value("NEXT_STAGE")
@@ -61,13 +63,13 @@ async def _handle_blob_trigger(
     logging.info(f"Started orchestration {instance_id} for blob {blob.name}")
 
 
-# Production: EventGrid-based blob trigger
+# Production: EventGrid by default; Dedicated private deployments can select polling.
 @app.function_name(name="start_orchestrator_on_blob")
 @app.blob_trigger(
     arg_name="blob",
     path="bronze/{name}",
     connection="DataStorage",
-    source="EventGrid",
+    source=BLOB_TRIGGER_SOURCE,
 )
 @app.durable_client_input(client_name="client")
 async def start_orchestrator_blob(
@@ -78,7 +80,7 @@ async def start_orchestrator_blob(
 
 
 # Local development: Polling-based blob trigger (only registered in Development environment)
-if os.getenv("AZURE_FUNCTIONS_ENVIRONMENT") == "Development":
+if os.getenv("AZURE_FUNCTIONS_ENVIRONMENT") == "Development" and BLOB_TRIGGER_SOURCE != 'LogsAndContainerScan':
     @app.function_name(name="start_orchestrator_on_blob_local")
     @app.blob_trigger(
         arg_name="blob",

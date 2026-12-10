@@ -14,11 +14,32 @@
         "principalType": {
             "value": "${AZURE_PRINCIPAL_TYPE=User}"
         },
-        "resourceGroup": {
-            "value": "${AZURE_RESOURCE_GROUP}"
+        "appConfigProvisioningPrincipalId": {
+            "value": "${APP_CONFIG_PROVISIONING_PRINCIPAL_ID=}"
+        },
+        "appConfigProvisioningPrincipalType": {
+            "value": "${APP_CONFIG_PROVISIONING_PRINCIPAL_TYPE=User}"
         },
         "networkIsolation": {
             "value": "${AZURE_NETWORK_ISOLATION}"
+        },
+        "functionAppHostPlan": {
+            "value": "${FUNCTION_APP_HOST_PLAN}"
+        },
+        "blobTriggerSource": {
+            "value": "${BLOB_TRIGGER_SOURCE=EventGrid}"
+        },
+        "hostingPlanNameOverride": {
+            "value": "${HOSTING_PLAN_NAME_OVERRIDE=}"
+        },
+        "processingFunctionAppNameOverride": {
+            "value": "${PROCESSING_FUNCTION_APP_NAME_OVERRIDE=}"
+        },
+        "preserveFlexIntegration": {
+            "value": "${PRESERVE_FLEX_INTEGRATION=false}"
+        },
+        "allowStorageKeyAccess": {
+            "value": "${ALLOW_STORAGE_KEY_ACCESS=false}"
         },
         "ai_vision_enabled": {
             "value": "${AI_VISION_ENABLED}"
@@ -35,8 +56,17 @@
         "vmSize": {
             "value": "${AZURE_VM_SIZE}"
         },
+        "vmSourceRepository": {
+            "value": "${VM_SOURCE_REPOSITORY=Azure/ai-document-processor}"
+        },
+        "vmSourceCommit": {
+            "value": "${VM_SOURCE_COMMIT=}"
+        },
         "aoaiLocation": {
             "value": "${AOAI_LOCATION}"
+        },
+        "openaiDeploymentCapacity": {
+            "value": "${OPENAI_DEPLOYMENT_CAPACITY=100}"
         },
         "azureReuseConfig": {
             "value": {

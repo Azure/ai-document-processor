@@ -4,6 +4,10 @@ Before running the Python tools, install the dependencies and configure the
 explicit environment described in [evaluation prerequisites](evaluation.md).
 Run the commands from the repository root.
 
+For network-isolated automatic uploads, use the supported Dedicated polling
+configuration in [private networking](privateNetworking.md). Public deployments
+retain the Event Grid default.
+
 With `HUMAN_REVIEW_ENABLED=false` (the default), documents follow the existing
 extraction path and produce only silver output. When enabled, each new instance
 captures the review settings and the contents of `prompts/review.yaml`. Updating

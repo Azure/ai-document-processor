@@ -116,6 +116,26 @@ pipeline/
 | **Debugging** | Easier | More difficult |
 | **SKU Options** | B1, B2, S1, S2, S3, P1v2, P2v2, P3v2 | FC1 |
 
+Dedicated templates enable Always On. The predeploy, postprovision and postdeploy
+checks read the actual hosting plan and require the live setting to be `true`
+before continuing. They fail without changing it when it is disabled or unreadable.
+Flex Consumption does not require this Dedicated setting.
+
+Organizational automation can change the setting after deployment. If automatic
+blob processing or timers stop after idle time, or evaluation acknowledges uploads
+but never receives outputs, inspect the live configuration and Activity Log:
+
+```bash
+az functionapp config show --resource-group <RESOURCE_GROUP> --name <FUNCTION_APP> --query alwaysOn
+```
+
+Confirm the Dedicated hosting plan, identify the writer with the platform owner,
+and resolve the automation or policy that changes the setting before an authorized
+configuration repair. Re-run the preflight with the selected azd environment:
+`python scripts/deployHooks.py predeploy`. A successful run after a manual repair
+does not prove that a fresh deployment preserves the setting. See Microsoft's
+[Dedicated hosting guidance](https://learn.microsoft.com/azure/azure-functions/dedicated-plan#always-on).
+
 ### Network Isolation
 
 | Parameter | `false` | `true` |
@@ -148,6 +168,9 @@ azd env set AZURE_NETWORK_ISOLATION true
 azd env set AZURE_DEPLOY_VM true
 azd env set AZURE_VM_SIZE "Standard_D8s_v5"
 azd env set AZURE_VM_ANTIMALWARE false          # Disable for isolated VNets without internet
+# Required when deploying the VM: select the published release to bootstrap.
+azd env set VM_SOURCE_REPOSITORY "<GitHub owner>/<repository>"
+azd env set VM_SOURCE_COMMIT "<full 40-character release commit>"
 azd env set FUNCTION_APP_HOST_PLAN FlexConsumption
 azd env set AOAI_LOCATION "eastus2"             # Defaults to deployment region if not set
 
@@ -182,9 +205,19 @@ type on existing role assignments without changing their names, scopes or roles.
 | `AZURE_DEPLOY_VPN` | `false` | Deploy a VPN Gateway for on-premises connectivity |
 | `AZURE_VM_SIZE` | `Standard_D8s_v5` | VM SKU for the test VM (e.g., `Standard_D4s_v5`, `Standard_D2s_v3`) |
 | `AZURE_VM_ANTIMALWARE` | `true` | Install Microsoft AntiMalware extension on the VM. **Set to `false`** in network-isolated VNets without outbound internet access to prevent deployment failures |
+| `VM_SOURCE_REPOSITORY` | `Azure/ai-document-processor` | GitHub owner/repository containing the VM installer and release source |
+| `VM_SOURCE_COMMIT` | *(required for VM deployment)* | Published full 40-character Git commit; the VM downloads its installer and checks out this same commit |
 | `FUNCTION_APP_HOST_PLAN` | `FlexConsumption` | `FlexConsumption` (serverless, uses Container Apps quota) or `Dedicated` (uses App Service Plan VM quota) |
 
 ### Post-Deployment
+
+The VM bootstrap selects its assigned managed identity explicitly and verifies
+the tenant, client and principal IDs. That identity receives Reader on the
+deployment resource group; grant only the data roles needed for the intended
+test. Bootstrap commands have bounded timeouts and do not reboot the VM from
+inside the Custom Script Extension. Inspect the extension output before a
+separate restart if the installed tools require one. `infra/install.ps1` checks
+Azure VM metadata and must not be run on a developer workstation.
 
 The `azd up` command runs hooks automatically:
 1. **postprovision** - Initial resource configuration

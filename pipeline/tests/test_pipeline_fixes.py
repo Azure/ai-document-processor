@@ -12,8 +12,12 @@ import pytest
 
 
 @pytest.fixture
-def runtime(monkeypatch):
+def runtime(monkeypatch, request):
     import azure.durable_functions as df
+    for key in ('BLOB_TRIGGER_SOURCE', 'FUNCTION_APP_HOST_PLAN', 'AZURE_NETWORK_ISOLATION', 'AZURE_FUNCTIONS_ENVIRONMENT'):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in getattr(request, 'param', {}).items():
+        monkeypatch.setenv(key, value)
     # Drive the real generator directly; Azure's outer adapter expects history JSON.
     monkeypatch.setattr(df.Orchestrator, 'create', lambda function: function)
     values = {'PROMPT_FILE': 'prompts.yaml', 'OPENAI_API_BASE': 'https://example.invalid',
@@ -61,6 +65,52 @@ def test_blank_document_has_empty_text(runtime, monkeypatch):
         monkeypatch.setattr(module, 'DocumentIntelligenceClient', lambda **kwargs: SimpleNamespace(
             begin_analyze_document=lambda *args: SimpleNamespace(result=lambda: SimpleNamespace(paragraphs=paragraphs))))
         assert module.extract_text_from_blob.build().get_user_function()({'name': 'blank.pdf', 'container': 'bronze'}) == ''
+
+
+@pytest.mark.parametrize('runtime,source,blob_count', [
+    ({}, 'EventGrid', 1),
+    ({'FUNCTION_APP_HOST_PLAN': 'FlexConsumption'}, 'EventGrid', 1),
+    ({'FUNCTION_APP_HOST_PLAN': 'Dedicated', 'AZURE_NETWORK_ISOLATION': 'true',
+      'BLOB_TRIGGER_SOURCE': 'LogsAndContainerScan'}, 'LogsAndContainerScan', 1),
+    ({'AZURE_FUNCTIONS_ENVIRONMENT': 'Development'}, 'EventGrid', 2),
+    ({'AZURE_FUNCTIONS_ENVIRONMENT': 'Development', 'BLOB_TRIGGER_SOURCE': 'LogsAndContainerScan'},
+     'LogsAndContainerScan', 1),
+], indirect=['runtime'])
+def test_blob_trigger_indexing_preserves_name_path_and_selects_one_polling_listener(runtime, source, blob_count):
+    import json
+    functions = runtime.modules['function_app'].app.get_functions()
+    bindings = [(function.get_function_name(), binding) for function in functions
+                for binding in json.loads(function.get_function_json())['bindings'] if binding['type'] == 'blobTrigger']
+    assert len(bindings) == blob_count
+    production = next(binding for name, binding in bindings if name == 'start_orchestrator_on_blob')
+    assert production['source'] == source
+    assert production['path'] == 'bronze/{name}' and production['connection'] == 'DataStorage'
+
+
+def test_blob_source_is_a_startup_setting_and_handler_still_uses_existing_start(runtime, monkeypatch):
+    import asyncio
+    module = runtime.modules['function_app']
+    monkeypatch.setenv('BLOB_TRIGGER_SOURCE', 'LogsAndContainerScan')
+    assert module.BLOB_TRIGGER_SOURCE == 'EventGrid'
+    calls = []
+
+    async def start(client, blob, storage):
+        calls.append((client, blob, storage))
+        return 'synthetic-case'
+
+    monkeypatch.setattr(module, 'start_case', start)
+    blob = SimpleNamespace(name='bronze/document.pdf', uri='https://synthetic.invalid/bronze/document.pdf', length=12)
+    asyncio.run(module.start_orchestrator_blob.build().get_user_function().__wrapped__(blob, 'client'))
+    assert calls[0][0] == 'client'
+    assert calls[0][1]['name'] == blob.name and 'review' in calls[0][1]
+    assert calls[0][2] is runtime.blobs.blob_service_client
+
+
+def test_indexing_refuses_private_flex_before_registering_a_broken_trigger(runtime, monkeypatch):
+    monkeypatch.setenv('AZURE_NETWORK_ISOLATION', 'true')
+    monkeypatch.setenv('FUNCTION_APP_HOST_PLAN', 'FlexConsumption')
+    with pytest.raises(ValueError, match='Private automatic blob ingestion requires'):
+        importlib.reload(runtime.modules['function_app'])
 
 
 
@@ -193,6 +243,7 @@ def test_review_off_text_path_retains_baseline_sequence(runtime):
     flow = runtime.modules['function_app'].process_blob.build().get_user_function()(context)
     assert next(flow) == 'runDocIntel'
     assert flow.send('extracted') == 'callAoai'
+    assert context.calls[-1][1]['instance_id'] == context.instance_id
     assert flow.send('{"total":12}') == 'writeToBlob'
     with pytest.raises(StopIteration) as stopped:
         flow.send({'success': True})
@@ -205,6 +256,7 @@ def test_multimodal_calls_model_once(runtime):
     context = Context({'multi_modal': True})
     flow = runtime.modules['function_app'].process_blob.build().get_user_function()(context)
     assert next(flow) == 'callAoaiMultiModal'
+    assert context.calls[-1][1]['instance_id'] == context.instance_id
     assert flow.send('{}') == 'writeToBlob'
     with pytest.raises(StopIteration):
         flow.send({'success': True})

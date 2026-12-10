@@ -38,9 +38,13 @@ For a live evaluation, sign in to the intended tenant with Azure CLI and set
 `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_STORAGE_ACCOUNT`,
 `AZURE_RESOURCE_GROUP` and `PROCESSING_FUNCTION_APP_NAME`. The CLI user needs
 Storage Blob Data Contributor on the test account and access to read app settings.
-Local scripts use only `AzureCliCredential`, with an explicit tenant and subscription.
-Set `BUILD_COMMIT` and `OPENAI_MODEL` on the function app at deployment; the eval
-reads these from Azure rather than inferring the running commit from the checkout.
+It also needs App Configuration Data Reader when the model name is stored there.
+Local scripts use only `AzureCliCredential`, check the explicit tenant/subscription,
+and bind token requests to that subscription. This also supports managed-identity
+CLI sessions, whose token command does not accept an explicit tenant argument.
+Set `BUILD_COMMIT` on the function app at deployment; the eval reads it from Azure.
+The model name comes from `OPENAI_MODEL` on the app, or its live App Configuration
+key when no app override is set. Evaluation never infers either value from the checkout.
 
 ```sh
 python scripts/evalGolden.py --report eval-reports/current.json
@@ -62,3 +66,42 @@ or timed-out run can produce late output after cleanup; inspect its run ID befor
 removing those files. Exit 0 means the complete run passed, 1 means it missed a
 threshold, and 2 means evaluation could not finish. A failed check does not undo
 a deployment.
+
+## Check every deployment
+
+The hooks use the Python environment selected by `PYTHON` (or `python` on PATH).
+Install the development requirements there before deployment. Set the existing
+`AZURE_ENV_NAME`, tenant and subscription explicitly. The hook compares the active
+CLI account with the selected environment; it never signs in or switches accounts.
+
+```sh
+azd env set EVAL_ON_DEPLOY true --no-prompt
+azd deploy --no-prompt
+```
+
+Run these from a clean committed checkout. After code deployment, the hook stamps
+`BUILD_COMMIT`, reads it back, verifies the Event Grid subscription, then evaluates.
+An existing subscription does not skip the evaluation. Set
+`BRONZE_EVENT_SUBSCRIPTION_NAME` to the existing name when adopting a deployment;
+the hook refuses to add a competing subscription to a topic that already has one.
+The default check is off. Exit 1 means the completed score failed; exit 2 means a
+check could not run. Neither rolls back code already deployed. For a low score,
+set review mode to `always` while investigating and deliberately publish that rules
+file. The hook never weakens the prompt or changes review rules to obtain a pass.
+
+All subprocesses have closed input and bounded timeouts. `DEPLOY_HOOK_TIMEOUT_SECONDS`
+defaults to 1800 and cannot exceed 3600. Use your environment's approved identity
+wrapper when invoking hooks or SDK scripts. A function key or token stays in an
+environment variable; do not put it in a command line or URL.
+
+The postdeploy hook uses azd's `interactive: true` console binding on Windows and
+POSIX so a successful normal `azd deploy --no-prompt` displays the evaluation
+report. The hook itself never prompts: its subprocess input remains closed,
+timeouts and secret redaction remain active, and evaluation failures still stop
+deployment. See the [azd hook schema](https://learn.microsoft.com/en-us/azure/developer/azure-developer-cli/azd-schema#hook-definition).
+
+New data storage accounts receive a lifecycle policy deleting base blobs under
+`bronze/_eval/`, `silver/_eval/`, `gold/_eval/` and `prompts/_eval/` after seven days
+without modification. For a reused account, merge these prefixes into its existing
+policy deliberately; the template does not replace a reused account's policy.
+This is a fallback for interrupted checks, not proof of immediate cleanup.

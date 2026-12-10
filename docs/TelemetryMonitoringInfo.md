@@ -152,9 +152,10 @@ status, unlike `429` appearing in a document ID, ETag, sequence number or durati
 Retry candidates use the existing [Durable tracking fields](https://learn.microsoft.com/en-us/azure/azure-functions/durable-functions-diagnostics#tracking-data-reference).
 Scheduled rows include first attempts. Correlate the instance, function and task
 event IDs with failures and the Durable history before calling a later schedule a
-retry; the number of these rows is not a retry count. This project does not emit a
-literal `Retry attempt` application log. Normal activity scheduling should return
-rows even when no retry was necessary. Scope all queries to the intended app and
+retry; the number of these rows is not a retry count. The `Retry attempt requested`
+application log records an operator retry request, not an automatic retry attempt.
+Normal activity scheduling should return rows even when no retry was necessary.
+Scope all queries to the intended app and
 processing time window in Application Insights.
 
 ---
