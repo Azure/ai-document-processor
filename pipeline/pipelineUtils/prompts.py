@@ -31,15 +31,15 @@ def load_prompts_from_blob(prompt_file):
         raise RuntimeError(f"Failed to load prompts from blob storage: {e}")
     
 
-def load_prompts():
+def load_prompts(prompt_file=None):
     """Fetch prompts JSON from blob storage and return as a dictionary."""
-    prompt_file = config.get_value("PROMPT_FILE")
+    prompt_file = prompt_file or config.get_value("PROMPT_FILE")
     
     if not prompt_file:
         raise ValueError("Environment variable PROMPT_FILE is not set.")
     
-    if prompt_file=="COSMOS":
-        prompts = load_prompts_from_cosmos()
+    if prompt_file.upper()=="COSMOS":
+        raise ValueError("PROMPT_FILE=COSMOS is unsupported; use a YAML blob path in the prompts container")
     else:
         prompts = load_prompts_from_blob(prompt_file)
 

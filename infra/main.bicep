@@ -27,7 +27,7 @@ var deploymentStorageContainerName = 'app-package'
 @description('Identities to assign roles to.')
 param identities identityInfo[] = union([], [{
   principalId: principalId
-  principalType: 'User'
+  principalType: principalType
 }])
 
 @description('Location for the Static Web App and Azure Function App. Only the following locations are allowed: centralus, eastus2, westeurope, westus2, southeastasia')
@@ -68,15 +68,24 @@ var _vmUserName = !empty(vmUserName) ? vmUserName : 'adp-user'
 
 @allowed([false, true])
 param multiModal bool = false
-var _multiModal = multiModal
+
 
 @allowed([false, true])
 param ai_vision_enabled bool = false
-var _ai_vision_enabled = ai_vision_enabled
+
+@description('Opt in to logging document content. Keep false for production.')
+param logContent bool = false
+
+@description('Keep source folders and extensions in silver output paths.')
+param outputKeepFolders bool = false
 
 // PricipalId that will have access to KeyVault secrets, this is automatically set by the 'azd' tool to the principal runing azd
 @description('Id of the user or app to assign application roles')
 param principalId string = ''
+
+@description('Type of the deploying principal. Set ServicePrincipal for an application or managed identity.')
+@allowed(['User', 'ServicePrincipal'])
+param principalType string = 'User'
 
 @description('The name of the Zero Trust VM. If left empty, a random name will be generated.')
 param ztVmName string = ''
@@ -106,11 +115,11 @@ param vmImageVersion string = 'latest'
 param vmAntiMalware bool = true
 
 // flag that indicates if we're reusing a vnet
-var _vnetReuse = _azureReuseConfig.vnetReuse
+var _vnetReuse = _azureReuseConfig.?vnetReuse
 
 @description('Virtual network name, you can leave as it is to generate a random name.')
 param vnetName string = ''
-var _vnetName = _azureReuseConfig.vnetReuse ? _azureReuseConfig.existingVnetName : !empty(vnetName) ? vnetName : '${abbrs.networking.virtualNetwork}ai-${suffix}'
+var _vnetName = _azureReuseConfig.?vnetReuse ? _azureReuseConfig.?existingVnetName : !empty(vnetName) ? vnetName : '${abbrs.networking.virtualNetwork}ai-${suffix}'
 
 @description('Address space for the virtual network')
 param vnetAddress string = ''
@@ -118,6 +127,10 @@ var _vnetAddress = !empty(vnetAddress) ? vnetAddress : '10.0.0.0/23'
 
 @description('User PrincipalId - automatically set to signed-in user by azd')
 param userPrincipalId string = principalId
+
+@description('Type of userPrincipalId when it differs from the deploying principal.')
+@allowed(['User', 'ServicePrincipal'])
+param userPrincipalType string = principalType
 
 // Environment name. This is automatically set by the 'azd' tool.
 // param environmentName string = 'dev'
@@ -132,7 +145,7 @@ param allowStorageKeyAccess bool = false
 @allowed(['B1', 'B2', 'S1', 'S2', 'S3', 'P1v2', 'P2v2', 'P3v2', 'FC1'])
 param functionAppSKU string = (functionAppHostPlan == 'FlexConsumption') ? 'FC1' : 'S2'
 
-var openaiApiVersion = '2025-08-07'
+var openaiApiVersion = '2024-10-21'
 var openaiModel = 'gpt-5-mini'
 var functionRuntime = 'python'
 
@@ -283,6 +296,7 @@ module appInsights './modules/management_governance/application-insights.bicep' 
     logAnalyticsReuse: false
     existingAppInsightsResourceGroupName : resourceGroup().name
     logAnalyticsWorkspaceId: logAnalyticsWorkspace.outputs.id
+    metricsPublisherPrincipalId: uaiFrontendMsi.outputs.principalId
     suffix : suffix
     publicNetworkAccessForIngestion: _networkIsolation?'Disabled':'Enabled'
     publicNetworkAccessForQuery: _networkIsolation?'Disabled':'Enabled'
@@ -297,6 +311,22 @@ module appInsights './modules/management_governance/application-insights.bicep' 
 // ]
 
 var appSettings = [
+  {
+    name: 'AOAI_MULTI_MODAL'
+    value: string(multiModal)
+  }
+  {
+    name: 'AI_VISION_ENABLED'
+    value: string(ai_vision_enabled)
+  }
+  {
+    name: 'LOG_CONTENT'
+    value: string(logContent)
+  }
+  {
+    name: 'OUTPUT_KEEP_FOLDERS'
+    value: string(outputKeepFolders)
+  }
   {
     name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
     value: appInsights.outputs.connectionString
@@ -327,11 +357,10 @@ var appSettings = [
   }
   {
     name: 'OPENAI_API_VERSION'
-    value: '2024-05-01-preview'
+    value: openaiApiVersion
   }
   {
     name: 'OPENAI_API_BASE'
-    //jamespace
     // Migration: Construct endpoint from AVM output name (AVM only outputs names, not URLs)
     value: 'https://${aiFoundry.outputs.aiServicesName}.cognitiveservices.azure.com/'
   }
@@ -429,7 +458,7 @@ module keyVault './modules/security/key-vault.bicep' = {
     name: keyVaultName
     location: location
     //tenantId: tenantId
-    keyVaultReuse: _azureReuseConfig.keyVaultReuse
+    keyVaultReuse: _azureReuseConfig.?keyVaultReuse
     existingKeyVaultResourceGroupName: resourceGroupName
     // secureAppSettings: secureAppSettings
     publicNetworkAccess: _networkIsolation?'Disabled':'Enabled'
@@ -484,7 +513,7 @@ module keyVaultAdmin './modules/rbac/role.bicep' = {
   params: {
     principalId: principalId
     roleDefinitionId: roles.security.keyVaultAdministrator
-    principalType: 'User'
+    principalType: principalType
   }
 }
 
@@ -541,7 +570,6 @@ module aiServicesDnsZone './modules/network/private-dns-zones.bicep' = if (_netw
 
 
 
-//jamespace
 // Migration: aiServicesPe REMOVED - AVM handles private endpoint creation internally
 
 // Cosmos DB Module
@@ -580,16 +608,15 @@ module cosmos './modules/db/cosmos.bicep' = {
     containerName: promptsContainer
     configContainerName: configContainerName
     conversationContainerName: conversationHistoryContainerName
-    cosmosDbReuse: _azureReuseConfig.cosmosDbReuse
+    cosmosDbReuse: _azureReuseConfig.?cosmosDbReuse
     datasourcesContainerName: configContainerName
-    existingCosmosDbAccountName: _azureReuseConfig.existingCosmosDbAccountName
-    existingCosmosDbResourceGroupName: _azureReuseConfig.existingCosmosDbResourceGroupName
+    existingCosmosDbAccountName: _azureReuseConfig.?existingCosmosDbAccountName
+    existingCosmosDbResourceGroupName: _azureReuseConfig.?existingCosmosDbResourceGroupName
     keyVaultName: keyVault.outputs.name
     publicNetworkAccess: _networkIsolation?'Disabled':'Enabled'
   }
 }
 
-//jamespace
 // 2. AI Foundry (replacing Azure OpenAI)
 // Migration: Using AVM pattern module with includeAssociatedResources: false
 // Note: baseName max 12 chars, so using substring of suffix
@@ -674,7 +701,7 @@ module vnet './modules/network/vnet.bicep' = if (_networkIsolation && !_vnetReus
     vnetName: _vnetName
     vnetReuse: _vnetReuse
     deployVPN: _deployVPN
-    existingVnetResourceGroupName: _azureReuseConfig.existingVnetResourceGroupName
+    existingVnetResourceGroupName: _azureReuseConfig.?existingVnetResourceGroupName
     tags: tags
     vnetAddress: _vnetAddress
     appServicePlanId: hostingPlan.outputs.resourceId
@@ -742,7 +769,7 @@ module appConfig './modules/app_config/appconfig.bicep' = {
     location: location
     tags: tags
     identityId: applicationManagedIdentity.outputs.id
-    //logAnalyticsWorkspaceResourceId: _azureReuseConfig.existingLogAnalyticsWorkspaceResourceId ?? ''
+    //logAnalyticsWorkspaceResourceId: _azureReuseConfig.?existingLogAnalyticsWorkspaceResourceId ?? ''
     //vaultName: keyVault.outputs.name
     //privateDnsZones: []
     resourceToken: suffix
@@ -818,8 +845,8 @@ module storage './modules/storage/storage-account.bicep' = {
   params: {
     name: storageAccountName
     location: location
-    storageReuse: _azureReuseConfig.storageReuse
-    existingStorageResourceGroupName: _azureReuseConfig.existingStorageResourceGroupName
+    storageReuse: _azureReuseConfig.?storageReuse
+    existingStorageResourceGroupName: _azureReuseConfig.?existingStorageResourceGroupName
     tags: tags
     publicNetworkAccess: _networkIsolation?'Disabled':'Enabled'
     allowBlobPublicAccess: false // Disable anonymous access
@@ -872,8 +899,8 @@ module procStoragePe './modules/storage/storage-private-endpoints.bicep' = if (_
 //   params: {
 //     name: funcStorageName // '${abbrs.storage.storageAccount}${suffix}func'
 //     location: location
-//     storageReuse: _azureReuseConfig.storageReuse
-//     existingStorageResourceGroupName: _azureReuseConfig.existingStorageResourceGroupName
+//     storageReuse: _azureReuseConfig.?storageReuse
+//     existingStorageResourceGroupName: _azureReuseConfig.?existingStorageResourceGroupName
 //     tags: tags
 //     publicNetworkAccess: _networkIsolation?'Disabled':'Enabled'
 //     allowBlobPublicAccess: false // Disable anonymous access
@@ -986,6 +1013,11 @@ module uaiFrontendMsi './modules/security/managed-identity.bicep' = {
 
 
 var commonAppSettings = {
+  AOAI_MULTI_MODAL: string(multiModal)
+  AI_VISION_ENABLED: string(ai_vision_enabled)
+  LOG_CONTENT: string(logContent)
+  OUTPUT_KEEP_FOLDERS: string(outputKeepFolders)
+  OPENAI_API_VERSION: openaiApiVersion
   AZURE_TENANT_ID: subscription().tenantId
   AZURE_CLIENT_ID: uaiFrontendMsi.outputs.clientId
   allow_environment_variables: 'true'
@@ -1138,7 +1170,7 @@ module storageDataOwnerResourceGroupRoleAssignment './modules/security/resource-
     roleAssignments: (userPrincipalId != '') ? concat(allstorageDataOwnerIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageDataOwnerRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageDataOwnerIdentityAssignments
   }
 }
@@ -1158,7 +1190,7 @@ module storageQueueResourceGroupRoleAssignment './modules/security/resource-grou
     roleAssignments: (userPrincipalId != '') ? concat(allstorageQueueDataIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageDataOwnerRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageQueueDataIdentityAssignments
   }
 }
@@ -1178,7 +1210,7 @@ module storageTableResourceGroupRoleAssignment './modules/security/resource-grou
     roleAssignments: (userPrincipalId != '') ? concat(allstorageTableDataIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageDataOwnerRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageTableDataIdentityAssignments
   }
 }
@@ -1200,7 +1232,7 @@ module storageAccountResourceGroupRoleAssignment './modules/security/resource-gr
     roleAssignments: (userPrincipalId != '') ? concat(allstorageAccountContributorIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageContributorRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageAccountContributorIdentityAssignments
   }
 }
@@ -1221,7 +1253,7 @@ module storageFileContribResourceGroupRoleAssignment './modules/security/resourc
     roleAssignments: (userPrincipalId != '') ? concat(allstorageFileContribIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageFileContributorRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageFileContribIdentityAssignments
   }
 }
@@ -1247,7 +1279,7 @@ module cogServicesUserResourceGroupRoleAssignment './modules/security/resource-g
     roleAssignments: (userPrincipalId != '') ? concat(allcogServicesUserIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: cogServicesUserRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allcogServicesUserIdentityAssignments
   }
 }
@@ -1273,7 +1305,7 @@ module cogServicesOpenAIUserResourceGroupRoleAssignment './modules/security/reso
     roleAssignments: (userPrincipalId != '') ? concat(allcogServicesOpenAIUserIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: cogServicesOpenAIUserRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allcogServicesOpenAIUserIdentityAssignments
   }
 }
@@ -1319,7 +1351,7 @@ module resourceGroupRoleAssignment './modules/security/resource-group-role-assig
     roleAssignments: (userPrincipalId != '') ? concat(contributorIdentityAssignments, allConfigDataOwnerIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: cogServicesOpenAIUserRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : concat(contributorIdentityAssignments, [], allConfigDataOwnerIdentityAssignments)
   }
 }
@@ -1511,7 +1543,6 @@ resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_de
 output RESOURCE_GROUP string = resourceGroup().name
 output FUNCTION_APP_NAME string = processingFunctionApp.outputs.name
 output AZURE_STORAGE_ACCOUNT string = storage.outputs.name
-//jamespace
 // output FUNCTION_URL string = processingFunctionApp.outputs.uri
 output OPENAI_API_VERSION string = openaiApiVersion
 // Migration: Construct endpoint from AVM output name
@@ -1587,56 +1618,56 @@ var _azureReuseConfigDefaults = {
 
 param azureReuseConfig object = {} 
 var _azureReuseConfig = union(_azureReuseConfigDefaults, {
-    aoaiReuse: (empty(azureReuseConfig.aoaiReuse) ? _azureReuseConfigDefaults.aoaiReuse : toLower(azureReuseConfig.aoaiReuse) == 'true')
-    existingAoaiResourceGroupName: (empty(azureReuseConfig.existingAoaiResourceGroupName) ? _azureReuseConfigDefaults.existingAoaiResourceGroupName : azureReuseConfig.existingAoaiResourceGroupName)
-    existingAoaiName: (empty(azureReuseConfig.existingAoaiName) ? _azureReuseConfigDefaults.existingAoaiName : azureReuseConfig.existingAoaiName)
-    aiServicesReuse: (empty(azureReuseConfig.aiServicesReuse) ? _azureReuseConfigDefaults.aiServicesReuse : toLower(azureReuseConfig.aiServicesReuse) == 'true')
-    existingAiServicesResourceGroupName: (empty(azureReuseConfig.existingAiServicesResourceGroupName) ? _azureReuseConfigDefaults.existingAiServicesResourceGroupName : azureReuseConfig.existingAiServicesResourceGroupName)
-    existingAiServicesName: (empty(azureReuseConfig.existingAiServicesName) ? _azureReuseConfigDefaults.existingAiServicesName : azureReuseConfig.existingAiServicesName)
-    //appConfigReuse: (empty(azureReuseConfig.appConfigReuse) ? _azureReuseConfigDefaults.appConfigReuse : toLower(azureReuseConfig.appConfigReuse) == 'true')
-    //existingAppConfigResourceGroupName: (empty(azureReuseConfig.existingAppConfigResourceGroupName) ? _azureReuseConfigDefaults.existingAppConfigResourceGroupName : azureReuseConfig.existingAppConfigResourceGroupName)
-    //existingAppConfigName: (empty(azureReuseConfig.existingAppConfigName) ? _azureReuseConfigDefaults.existingAppConfigName : azureReuseConfig.existingAppConfigName)
+    aoaiReuse: (empty(azureReuseConfig.?aoaiReuse) ? _azureReuseConfigDefaults.aoaiReuse : toLower(azureReuseConfig.?aoaiReuse) == 'true')
+    existingAoaiResourceGroupName: (empty(azureReuseConfig.?existingAoaiResourceGroupName) ? _azureReuseConfigDefaults.existingAoaiResourceGroupName : azureReuseConfig.?existingAoaiResourceGroupName)
+    existingAoaiName: (empty(azureReuseConfig.?existingAoaiName) ? _azureReuseConfigDefaults.existingAoaiName : azureReuseConfig.?existingAoaiName)
+    aiServicesReuse: (empty(azureReuseConfig.?aiServicesReuse) ? _azureReuseConfigDefaults.aiServicesReuse : toLower(azureReuseConfig.?aiServicesReuse) == 'true')
+    existingAiServicesResourceGroupName: (empty(azureReuseConfig.?existingAiServicesResourceGroupName) ? _azureReuseConfigDefaults.existingAiServicesResourceGroupName : azureReuseConfig.?existingAiServicesResourceGroupName)
+    existingAiServicesName: (empty(azureReuseConfig.?existingAiServicesName) ? _azureReuseConfigDefaults.existingAiServicesName : azureReuseConfig.?existingAiServicesName)
+    //appConfigReuse: (empty(azureReuseConfig.?appConfigReuse) ? _azureReuseConfigDefaults.appConfigReuse : toLower(azureReuseConfig.?appConfigReuse) == 'true')
+    //existingAppConfigResourceGroupName: (empty(azureReuseConfig.?existingAppConfigResourceGroupName) ? _azureReuseConfigDefaults.existingAppConfigResourceGroupName : azureReuseConfig.?existingAppConfigResourceGroupName)
+    //existingAppConfigName: (empty(azureReuseConfig.?existingAppConfigName) ? _azureReuseConfigDefaults.existingAppConfigName : azureReuseConfig.?existingAppConfigName)
     appConfigReuse: false
     existingAppConfigResourceGroupName: ''
     existingAppConfigName: ''
-    appInsightsReuse: (empty(azureReuseConfig.appInsightsReuse) ? _azureReuseConfigDefaults.appInsightsReuse : toLower(azureReuseConfig.appInsightsReuse) == 'true')
-    existingAppInsightsResourceGroupName: (empty(azureReuseConfig.existingAppInsightsResourceGroupName) ? _azureReuseConfigDefaults.existingAppInsightsResourceGroupName : azureReuseConfig.existingAppInsightsResourceGroupName)
-    existingAppInsightsName: (empty(azureReuseConfig.existingAppInsightsName) ? _azureReuseConfigDefaults.existingAppInsightsName : azureReuseConfig.existingAppInsightsName)
-    logAnalyticsWorkspaceReuse: (empty(azureReuseConfig.logAnalyticsWorkspaceReuse) ? _azureReuseConfigDefaults.logAnalyticsWorkspaceReuse : toLower(azureReuseConfig.logAnalyticsWorkspaceReuse) == 'true')
-    existingLogAnalyticsWorkspaceResourceId: (empty(azureReuseConfig.existingLogAnalyticsWorkspaceResourceId) ? _azureReuseConfigDefaults.existingLogAnalyticsWorkspaceResourceId : azureReuseConfig.existingLogAnalyticsWorkspaceResourceId)
-    appServicePlanReuse: (empty(azureReuseConfig.appServicePlanReuse) ? _azureReuseConfigDefaults.appServicePlanReuse : toLower(azureReuseConfig.appServicePlanReuse) == 'true')
-    existingAppServicePlanResourceGroupName: (empty(azureReuseConfig.existingAppServicePlanResourceGroupName) ? _azureReuseConfigDefaults.existingAppServicePlanResourceGroupName : azureReuseConfig.existingAppServicePlanResourceGroupName)
-    existingAppServicePlanName: (empty(azureReuseConfig.existingAppServicePlanName) ? _azureReuseConfigDefaults.existingAppServicePlanName : azureReuseConfig.existingAppServicePlanName)
-    aiSearchReuse: (empty(azureReuseConfig.aiSearchReuse) ? _azureReuseConfigDefaults.aiSearchReuse : toLower(azureReuseConfig.aiSearchReuse) == 'true')
-    existingAiSearchResourceGroupName: (empty(azureReuseConfig.existingAiSearchResourceGroupName) ? _azureReuseConfigDefaults.existingAiSearchResourceGroupName : azureReuseConfig.existingAiSearchResourceGroupName)
-    existingAiSearchName: (empty(azureReuseConfig.existingAiSearchName) ? _azureReuseConfigDefaults.existingAiSearchName : azureReuseConfig.existingAiSearchName)
-    cosmosDbReuse: (empty(azureReuseConfig.cosmosDbReuse) ? _azureReuseConfigDefaults.cosmosDbReuse : toLower(azureReuseConfig.cosmosDbReuse) == 'true')
-    existingCosmosDbResourceGroupName: (empty(azureReuseConfig.existingCosmosDbResourceGroupName) ? _azureReuseConfigDefaults.existingCosmosDbResourceGroupName : azureReuseConfig.existingCosmosDbResourceGroupName)
-    existingCosmosDbAccountName: (empty(azureReuseConfig.existingCosmosDbAccountName) ? _azureReuseConfigDefaults.existingCosmosDbAccountName : azureReuseConfig.existingCosmosDbAccountName)
-    existingCosmosDbDatabaseName: (empty(azureReuseConfig.existingCosmosDbDatabaseName) ? _azureReuseConfigDefaults.existingCosmosDbDatabaseName : azureReuseConfig.existingCosmosDbDatabaseName)
-    keyVaultReuse: (empty(azureReuseConfig.keyVaultReuse) ? _azureReuseConfigDefaults.keyVaultReuse : toLower(azureReuseConfig.keyVaultReuse) == 'true')
-    existingKeyVaultResourceGroupName: (empty(azureReuseConfig.existingKeyVaultResourceGroupName) ? _azureReuseConfigDefaults.existingKeyVaultResourceGroupName : azureReuseConfig.existingKeyVaultResourceGroupName)
-    existingKeyVaultName: (empty(azureReuseConfig.existingKeyVaultName) ? _azureReuseConfigDefaults.existingKeyVaultName : azureReuseConfig.existingKeyVaultName)
-    storageReuse: (empty(azureReuseConfig.storageReuse) ? _azureReuseConfigDefaults.storageReuse : toLower(azureReuseConfig.storageReuse) == 'true')
-    existingStorageResourceGroupName: (empty(azureReuseConfig.existingStorageResourceGroupName) ? _azureReuseConfigDefaults.existingStorageResourceGroupName : azureReuseConfig.existingStorageResourceGroupName)
-    existingStorageName: (empty(azureReuseConfig.existingStorageName) ? _azureReuseConfigDefaults.existingStorageName : azureReuseConfig.existingStorageName)
-    vnetReuse: (empty(azureReuseConfig.vnetReuse) ? _azureReuseConfigDefaults.vnetReuse : toLower(azureReuseConfig.vnetReuse) == 'true')
-    existingVnetResourceGroupName: (empty(azureReuseConfig.existingVnetResourceGroupName) ? _azureReuseConfigDefaults.existingVnetResourceGroupName : azureReuseConfig.existingVnetResourceGroupName)
-    existingVnetName: (empty(azureReuseConfig.existingVnetName) ? _azureReuseConfigDefaults.existingVnetName : azureReuseConfig.existingVnetName)
-    orchestratorFunctionAppReuse: (empty(azureReuseConfig.orchestratorFunctionAppReuse) ? _azureReuseConfigDefaults.orchestratorFunctionAppReuse: toLower(azureReuseConfig.orchestratorFunctionAppReuse) == 'true')
-    existingOrchestratorFunctionAppResourceGroupName: (empty(azureReuseConfig.existingOrchestratorFunctionAppResourceGroupName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppResourceGroupName : azureReuseConfig.existingOrchestratorFunctionAppResourceGroupName)
-    existingOrchestratorFunctionAppName: (empty(azureReuseConfig.existingOrchestratorFunctionAppName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppName : azureReuseConfig.existingOrchestratorFunctionAppName)
-    dataIngestionFunctionAppReuse: (empty(azureReuseConfig.dataIngestionFunctionAppReuse) ? _azureReuseConfigDefaults.dataIngestionFunctionAppReuse : toLower(azureReuseConfig.dataIngestionFunctionAppReuse) == 'true')
-    existingDataIngestionFunctionAppResourceGroupName: (empty(azureReuseConfig.existingDataIngestionFunctionAppResourceGroupName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppResourceGroupName : azureReuseConfig.existingDataIngestionFunctionAppResourceGroupName)
-    existingDataIngestionFunctionAppName: (empty(azureReuseConfig.existingDataIngestionFunctionAppName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppName : azureReuseConfig.existingDataIngestionFunctionAppName)
-    appServiceReuse: (empty(azureReuseConfig.appServiceReuse) ? _azureReuseConfigDefaults.appServiceReuse : toLower(azureReuseConfig.appServiceReuse) == 'true')
-    existingAppServiceName: (empty(azureReuseConfig.existingAppServiceName) ? _azureReuseConfigDefaults.existingAppServiceName : azureReuseConfig.existingAppServiceName)
-    existingAppServiceNameResourceGroupName: (empty(azureReuseConfig.existingAppServiceNameResourceGroupName) ? _azureReuseConfigDefaults.existingAppServiceNameResourceGroupName : azureReuseConfig.existingAppServiceNameResourceGroupName)
-    orchestratorFunctionAppStorageReuse: (empty(azureReuseConfig.orchestratorFunctionAppStorageReuse) ? _azureReuseConfigDefaults.orchestratorFunctionAppStorageReuse : toLower(azureReuseConfig.orchestratorFunctionAppStorageReuse) == 'true')
-    existingOrchestratorFunctionAppStorageName: (empty(azureReuseConfig.existingOrchestratorFunctionAppStorageName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppStorageName : azureReuseConfig.existingOrchestratorFunctionAppStorageName)
-    existingOrchestratorFunctionAppStorageResourceGroupName: (empty(azureReuseConfig.existingOrchestratorFunctionAppStorageResourceGroupName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppStorageResourceGroupName : azureReuseConfig.existingOrchestratorFunctionAppStorageResourceGroupName)
-    dataIngestionFunctionAppStorageReuse: (empty(azureReuseConfig.dataIngestionFunctionAppStorageReuse) ? _azureReuseConfigDefaults.dataIngestionFunctionAppStorageReuse : toLower(azureReuseConfig.dataIngestionFunctionAppStorageReuse) == 'true')
-    existingDataIngestionFunctionAppStorageName: (empty(azureReuseConfig.existingDataIngestionFunctionAppStorageName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppStorageName : azureReuseConfig.existingDataIngestionFunctionAppStorageName)
-    existingDataIngestionFunctionAppStorageResourceGroupName: (empty(azureReuseConfig.existingDataIngestionFunctionAppStorageResourceGroupName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppStorageResourceGroupName : azureReuseConfig.existingDataIngestionFunctionAppStorageResourceGroupName)
+    appInsightsReuse: (empty(azureReuseConfig.?appInsightsReuse) ? _azureReuseConfigDefaults.appInsightsReuse : toLower(azureReuseConfig.?appInsightsReuse) == 'true')
+    existingAppInsightsResourceGroupName: (empty(azureReuseConfig.?existingAppInsightsResourceGroupName) ? _azureReuseConfigDefaults.existingAppInsightsResourceGroupName : azureReuseConfig.?existingAppInsightsResourceGroupName)
+    existingAppInsightsName: (empty(azureReuseConfig.?existingAppInsightsName) ? _azureReuseConfigDefaults.existingAppInsightsName : azureReuseConfig.?existingAppInsightsName)
+    logAnalyticsWorkspaceReuse: (empty(azureReuseConfig.?logAnalyticsWorkspaceReuse) ? _azureReuseConfigDefaults.logAnalyticsWorkspaceReuse : toLower(azureReuseConfig.?logAnalyticsWorkspaceReuse) == 'true')
+    existingLogAnalyticsWorkspaceResourceId: (empty(azureReuseConfig.?existingLogAnalyticsWorkspaceResourceId) ? _azureReuseConfigDefaults.existingLogAnalyticsWorkspaceResourceId : azureReuseConfig.?existingLogAnalyticsWorkspaceResourceId)
+    appServicePlanReuse: (empty(azureReuseConfig.?appServicePlanReuse) ? _azureReuseConfigDefaults.appServicePlanReuse : toLower(azureReuseConfig.?appServicePlanReuse) == 'true')
+    existingAppServicePlanResourceGroupName: (empty(azureReuseConfig.?existingAppServicePlanResourceGroupName) ? _azureReuseConfigDefaults.existingAppServicePlanResourceGroupName : azureReuseConfig.?existingAppServicePlanResourceGroupName)
+    existingAppServicePlanName: (empty(azureReuseConfig.?existingAppServicePlanName) ? _azureReuseConfigDefaults.existingAppServicePlanName : azureReuseConfig.?existingAppServicePlanName)
+    aiSearchReuse: (empty(azureReuseConfig.?aiSearchReuse) ? _azureReuseConfigDefaults.aiSearchReuse : toLower(azureReuseConfig.?aiSearchReuse) == 'true')
+    existingAiSearchResourceGroupName: (empty(azureReuseConfig.?existingAiSearchResourceGroupName) ? _azureReuseConfigDefaults.existingAiSearchResourceGroupName : azureReuseConfig.?existingAiSearchResourceGroupName)
+    existingAiSearchName: (empty(azureReuseConfig.?existingAiSearchName) ? _azureReuseConfigDefaults.existingAiSearchName : azureReuseConfig.?existingAiSearchName)
+    cosmosDbReuse: (empty(azureReuseConfig.?cosmosDbReuse) ? _azureReuseConfigDefaults.cosmosDbReuse : toLower(azureReuseConfig.?cosmosDbReuse) == 'true')
+    existingCosmosDbResourceGroupName: (empty(azureReuseConfig.?existingCosmosDbResourceGroupName) ? _azureReuseConfigDefaults.existingCosmosDbResourceGroupName : azureReuseConfig.?existingCosmosDbResourceGroupName)
+    existingCosmosDbAccountName: (empty(azureReuseConfig.?existingCosmosDbAccountName) ? _azureReuseConfigDefaults.existingCosmosDbAccountName : azureReuseConfig.?existingCosmosDbAccountName)
+    existingCosmosDbDatabaseName: (empty(azureReuseConfig.?existingCosmosDbDatabaseName) ? _azureReuseConfigDefaults.existingCosmosDbDatabaseName : azureReuseConfig.?existingCosmosDbDatabaseName)
+    keyVaultReuse: (empty(azureReuseConfig.?keyVaultReuse) ? _azureReuseConfigDefaults.keyVaultReuse : toLower(azureReuseConfig.?keyVaultReuse) == 'true')
+    existingKeyVaultResourceGroupName: (empty(azureReuseConfig.?existingKeyVaultResourceGroupName) ? _azureReuseConfigDefaults.existingKeyVaultResourceGroupName : azureReuseConfig.?existingKeyVaultResourceGroupName)
+    existingKeyVaultName: (empty(azureReuseConfig.?existingKeyVaultName) ? _azureReuseConfigDefaults.existingKeyVaultName : azureReuseConfig.?existingKeyVaultName)
+    storageReuse: (empty(azureReuseConfig.?storageReuse) ? _azureReuseConfigDefaults.storageReuse : toLower(azureReuseConfig.?storageReuse) == 'true')
+    existingStorageResourceGroupName: (empty(azureReuseConfig.?existingStorageResourceGroupName) ? _azureReuseConfigDefaults.existingStorageResourceGroupName : azureReuseConfig.?existingStorageResourceGroupName)
+    existingStorageName: (empty(azureReuseConfig.?existingStorageName) ? _azureReuseConfigDefaults.existingStorageName : azureReuseConfig.?existingStorageName)
+    vnetReuse: (empty(azureReuseConfig.?vnetReuse) ? _azureReuseConfigDefaults.vnetReuse : toLower(azureReuseConfig.?vnetReuse) == 'true')
+    existingVnetResourceGroupName: (empty(azureReuseConfig.?existingVnetResourceGroupName) ? _azureReuseConfigDefaults.existingVnetResourceGroupName : azureReuseConfig.?existingVnetResourceGroupName)
+    existingVnetName: (empty(azureReuseConfig.?existingVnetName) ? _azureReuseConfigDefaults.existingVnetName : azureReuseConfig.?existingVnetName)
+    orchestratorFunctionAppReuse: (empty(azureReuseConfig.?orchestratorFunctionAppReuse) ? _azureReuseConfigDefaults.orchestratorFunctionAppReuse: toLower(azureReuseConfig.?orchestratorFunctionAppReuse) == 'true')
+    existingOrchestratorFunctionAppResourceGroupName: (empty(azureReuseConfig.?existingOrchestratorFunctionAppResourceGroupName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppResourceGroupName : azureReuseConfig.?existingOrchestratorFunctionAppResourceGroupName)
+    existingOrchestratorFunctionAppName: (empty(azureReuseConfig.?existingOrchestratorFunctionAppName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppName : azureReuseConfig.?existingOrchestratorFunctionAppName)
+    dataIngestionFunctionAppReuse: (empty(azureReuseConfig.?dataIngestionFunctionAppReuse) ? _azureReuseConfigDefaults.dataIngestionFunctionAppReuse : toLower(azureReuseConfig.?dataIngestionFunctionAppReuse) == 'true')
+    existingDataIngestionFunctionAppResourceGroupName: (empty(azureReuseConfig.?existingDataIngestionFunctionAppResourceGroupName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppResourceGroupName : azureReuseConfig.?existingDataIngestionFunctionAppResourceGroupName)
+    existingDataIngestionFunctionAppName: (empty(azureReuseConfig.?existingDataIngestionFunctionAppName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppName : azureReuseConfig.?existingDataIngestionFunctionAppName)
+    appServiceReuse: (empty(azureReuseConfig.?appServiceReuse) ? _azureReuseConfigDefaults.appServiceReuse : toLower(azureReuseConfig.?appServiceReuse) == 'true')
+    existingAppServiceName: (empty(azureReuseConfig.?existingAppServiceName) ? _azureReuseConfigDefaults.existingAppServiceName : azureReuseConfig.?existingAppServiceName)
+    existingAppServiceNameResourceGroupName: (empty(azureReuseConfig.?existingAppServiceNameResourceGroupName) ? _azureReuseConfigDefaults.existingAppServiceNameResourceGroupName : azureReuseConfig.?existingAppServiceNameResourceGroupName)
+    orchestratorFunctionAppStorageReuse: (empty(azureReuseConfig.?orchestratorFunctionAppStorageReuse) ? _azureReuseConfigDefaults.orchestratorFunctionAppStorageReuse : toLower(azureReuseConfig.?orchestratorFunctionAppStorageReuse) == 'true')
+    existingOrchestratorFunctionAppStorageName: (empty(azureReuseConfig.?existingOrchestratorFunctionAppStorageName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppStorageName : azureReuseConfig.?existingOrchestratorFunctionAppStorageName)
+    existingOrchestratorFunctionAppStorageResourceGroupName: (empty(azureReuseConfig.?existingOrchestratorFunctionAppStorageResourceGroupName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppStorageResourceGroupName : azureReuseConfig.?existingOrchestratorFunctionAppStorageResourceGroupName)
+    dataIngestionFunctionAppStorageReuse: (empty(azureReuseConfig.?dataIngestionFunctionAppStorageReuse) ? _azureReuseConfigDefaults.dataIngestionFunctionAppStorageReuse : toLower(azureReuseConfig.?dataIngestionFunctionAppStorageReuse) == 'true')
+    existingDataIngestionFunctionAppStorageName: (empty(azureReuseConfig.?existingDataIngestionFunctionAppStorageName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppStorageName : azureReuseConfig.?existingDataIngestionFunctionAppStorageName)
+    existingDataIngestionFunctionAppStorageResourceGroupName: (empty(azureReuseConfig.?existingDataIngestionFunctionAppStorageResourceGroupName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppStorageResourceGroupName : azureReuseConfig.?existingDataIngestionFunctionAppStorageResourceGroupName)
   }
 )

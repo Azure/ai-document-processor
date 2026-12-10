@@ -1,6 +1,7 @@
 import azure.durable_functions as df
 
 import logging
+from pipelineUtils.content_logging import content_logging_enabled
 import os
 from pipelineUtils.prompts import load_prompts
 from pipelineUtils.blob_functions import get_blob_content, write_to_blob
@@ -31,7 +32,8 @@ def run(inputData: dict):
       
       full_user_prompt = prompt_json['user_prompt'] + "\n\n" + text_result
       # Call the Azure OpenAI service
-      logging.info(f"callAoai.py: Full user prompt: {full_user_prompt}")
+      if content_logging_enabled():
+          logging.info(f"callAoai.py: Full user prompt: {full_user_prompt}")
       response_content = run_prompt(instance_id, prompt_json['system_prompt'], full_user_prompt)
       if response_content.startswith('```json') and response_content.endswith('```'):
         response_content = response_content.strip('`')

@@ -10,6 +10,7 @@ from activities import runDocIntel, callAiFoundry, writeToBlob, speechToText, ca
 from configuration import Configuration
 
 from pipelineUtils.blob_functions import BlobMetadata
+from health import bp as health_routes
 
 config = Configuration()
 
@@ -17,6 +18,15 @@ config = Configuration()
 FINAL_OUTPUT_CONTAINER = config.get_value("FINAL_OUTPUT_CONTAINER")
 
 app = df.DFApp(http_auth_level=func.AuthLevel.FUNCTION)
+
+
+def snapshot_input(blob):
+    # Settings are inputs to replay, not reads made while replaying an orchestration.
+    return {**blob, 'settings': {
+        'multi_modal': config.read_env_boolean('AOAI_MULTI_MODAL'),
+        'ai_vision': config.read_env_boolean('AI_VISION_ENABLED'),
+        'keep_folders': config.read_env_boolean('OUTPUT_KEEP_FOLDERS'),
+        'output_container': config.get_value('FINAL_OUTPUT_CONTAINER', 'silver')}}
 
 
 # Shared handler for blob triggers (used by both EventGrid and polling triggers)
@@ -36,7 +46,7 @@ async def _handle_blob_trigger(
     )
     logging.info(f"Blob Metadata: {blob_metadata}")
     logging.info(f"Blob Metadata JSON: {blob_metadata.to_dict()}")
-    instance_id = await client.start_new("process_blob", client_input=blob_metadata.to_dict())
+    instance_id = await client.start_new("process_blob", client_input=snapshot_input(blob_metadata.to_dict()))
     logging.info(f"Started orchestration {instance_id} for blob {blob.name}")
 
 
@@ -90,6 +100,8 @@ async def start_orchestrator_http(req: func.HttpRequest, client):
     #Perform basic validation on the request body
     try:
         body = req.get_json()
+        if not isinstance(body, dict) or not isinstance(body.get("name"), str) or not body["name"]:
+            raise ValueError("name is required")
         blob_name = body.get("name")
         blob_uri = body.get("uri")
 
@@ -104,7 +116,7 @@ async def start_orchestrator_http(req: func.HttpRequest, client):
     }
 
     #invoke the process_blob function with the list of blobs
-    instance_id = await client.start_new('process_blob', client_input=blob_input)
+    instance_id = await client.start_new('process_blob', client_input=snapshot_input(blob_input))
     logging.info(f"Started orchestration with Batch ID = '{instance_id}'.")
 
     response = client.create_check_status_response(req, instance_id)
@@ -116,6 +128,7 @@ async def start_orchestrator_http(req: func.HttpRequest, client):
 @app.orchestration_trigger(context_name="context")
 def process_blob(context):
     blob_input = context.get_input()
+    settings = blob_input.get('settings', {})
     sub_orchestration_id = context.instance_id 
     logging.info(f"Process Blob sub Orchestration - Processing blob_metadata: {blob_input} with sub orchestration id: {sub_orchestration_id}")
     # Get file extensions
@@ -135,7 +148,7 @@ def process_blob(context):
     )
 
     # 1. Process Data Source based on file type
-    if config.get_value("AOAI_MULTI_MODAL", "false").lower() == "true" and file_extension in document_extensions:
+    if settings.get('multi_modal') and file_extension in callFoundryMultiModal.IMAGE_TYPES:
         aoai_input = {
             "name": blob_input.get("name"),
             "container": blob_input.get("container"),
@@ -146,8 +159,11 @@ def process_blob(context):
         text_result = yield context.call_activity_with_retry("callAoaiMultiModal", retry_options, aoai_input)
 
 
-    elif config.get_value("AI_VISION_ENABLED", "false").lower() == "true":
-        pass
+    elif settings.get('ai_vision'):
+        result = {"status": "unsupported_configuration",
+                  "error": "AI_VISION_ENABLED=true is unsupported; use Document Intelligence or AOAI_MULTI_MODAL"}
+        context.set_custom_status(result)
+        return result
 
     elif file_extension in audio_extensions:
         # Process audio with speech-to-text
@@ -175,7 +191,10 @@ def process_blob(context):
         "instance_id": sub_orchestration_id 
     }
 
-    aoai_output = yield context.call_activity_with_retry("callAoai", retry_options, call_aoai_input)
+    if settings.get('multi_modal') and file_extension in callFoundryMultiModal.IMAGE_TYPES:
+        aoai_output = text_result
+    else:
+        aoai_output = yield context.call_activity_with_retry("callAoai", retry_options, call_aoai_input)
     
 
     # 3. Write AOAI output to Blob Storage
@@ -185,7 +204,9 @@ def process_blob(context):
         {
             "json_str": aoai_output, 
             "blob_name": blob_input["name"],
-            "final_output_container": FINAL_OUTPUT_CONTAINER
+            "final_output_container": settings.get('output_container', 'silver'),
+            "source_container": blob_input["container"],
+            "keep_folders": settings.get('keep_folders', False)
         }
     )
     return {
@@ -199,3 +220,4 @@ app.register_functions(callAiFoundry.bp)
 app.register_functions(writeToBlob.bp)
 app.register_functions(speechToText.bp)
 app.register_functions(callFoundryMultiModal.bp)
+app.register_functions(health_routes)

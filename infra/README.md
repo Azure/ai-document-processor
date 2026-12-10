@@ -7,7 +7,6 @@ This directory contains the infrastructure-as-code (Bicep) templates and deploym
 - `main.bicep` - Main infrastructure template
 - `main.parameters.json` - Parameter template (used with azd)
 - `deploy.sh` - Standalone deployment script
-- `.env.example` - Example environment configuration file
 
 ## Prerequisites
 
@@ -17,13 +16,17 @@ This directory contains the infrastructure-as-code (Bicep) templates and deploym
 
 ## Deployment Options
 
-### Option 1: Using the deploy.sh script (Recommended)
+### Option 1: Legacy deploy.sh script
+
+The legacy script uses a subscription-scope deployment. The current template is
+resource-group scoped; use the Azure Developer CLI workflow in Option 2. The
+environment variable reference below remains useful when configuring that workflow.
 
 #### Quick Start
 
-1. **Copy the example environment file:**
+1. **Create a local environment file:**
    ```bash
-   cp .env.example .env
+   touch .env
    ```
 
 2. **Edit `.env` with your values:**
@@ -113,9 +116,9 @@ LOCATION=eastus2
 PRINCIPAL_ID=$(az ad signed-in-user show --query id -o tsv)
 
 # Deploy
-az deployment sub create \
+az deployment group create \
   --name main-$ENV_NAME-$(date +%Y%m%d-%H%M%S) \
-  --location $LOCATION \
+  --resource-group "$AZURE_RESOURCE_GROUP" \
   --template-file main.bicep \
   --parameters \
     environmentName=$ENV_NAME \
@@ -223,8 +226,8 @@ Ensure you have:
 ### Deployment Validation
 ```bash
 # Validate the template without deploying
-az deployment sub validate \
-  --location eastus2 \
+az deployment group validate \
+  --resource-group "$AZURE_RESOURCE_GROUP" \
   --template-file main.bicep \
   --parameters environmentName=dev ...
 ```
@@ -232,10 +235,10 @@ az deployment sub validate \
 ### Check Deployment Status
 ```bash
 # List recent deployments
-az deployment sub list --output table
+az deployment group list --resource-group "$AZURE_RESOURCE_GROUP" --output table
 
 # Show specific deployment
-az deployment sub show --name <deployment-name>
+az deployment group show --resource-group "$AZURE_RESOURCE_GROUP" --name <deployment-name>
 ```
 
 ## Clean Up

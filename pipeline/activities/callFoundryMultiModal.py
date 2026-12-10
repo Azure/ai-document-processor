@@ -6,7 +6,6 @@ from pipelineUtils.azure_openai import run_prompt
 import base64
 import json
 import fitz # PyMuPDF
-from PyPDF2 import PdfReader, PdfWriter  # 👈 for PDF trimming
 import logging
 
 from pipelineUtils.prompts import load_prompts
@@ -15,11 +14,13 @@ from pipelineUtils.azure_openai import run_prompt
 
 name = "callAoaiMultiModal"
 bp = df.Blueprint()
+IMAGE_TYPES = {'pdf', 'png', 'jpg', 'jpeg', 'tiff', 'bmp'}
 
 def convert_to_base64_images(blob_input: dict):
     """Convert PDF pages or PNG image to base64-encoded images."""
     blob_name = blob_input.get("name")
     container = blob_input.get('container')
+    blob_name = blob_name.removeprefix(container + '/')
     blob_content = get_blob_content(
         container_name=container,
         blob_path=blob_name
@@ -54,6 +55,11 @@ def convert_to_base64_images(blob_input: dict):
         except Exception as e:
             logging.error(f"[Silver] PNG encoding failed: {e}")
             raise
+    elif blob_name.lower().rsplit('.', 1)[-1] in IMAGE_TYPES:
+        with fitz.open(stream=blob_content, filetype=blob_name.rsplit('.', 1)[-1]) as doc:
+            base64_images = [base64.b64encode(page.get_pixmap().tobytes("png")).decode("utf-8") for page in doc]
+    else:
+        raise ValueError(f"Unsupported multimodal file type: {blob_name.rsplit('.', 1)[-1]}")
     return base64_images
 
 @bp.function_name(name)
@@ -63,12 +69,6 @@ def run(blob_input: dict):
     blob_name = blob_input.get("name")
     container = blob_input.get('container')
     instance_id = blob_input.get('instance_id', '')
-
-    blob_content = get_blob_content(
-        container_name=container,
-        blob_path=blob_name
-    )
-
 
     base64_images = convert_to_base64_images(blob_input)
 
@@ -81,4 +81,7 @@ def run(blob_input: dict):
     )
     response_content = run_prompt(instance_id, system_prompt, full_user_prompt, base64_images=base64_images)
 
+    if response_content.startswith('```json') and response_content.endswith('```'):
+        response_content = response_content.strip('`')
+        response_content = response_content.replace('json', '', 1).strip()
     return response_content

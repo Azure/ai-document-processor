@@ -41,7 +41,7 @@ AI Document Processor Accelerator is designed to help companies leverage LLMs to
 - az cli
 - azd cli
 - Python 3.11+
-- azure-functiosn-core-tools
+- Azure Functions Core Tools
   
 ## Deployment Instructions
 
@@ -70,7 +70,7 @@ This repository is intended to set up the scaffolding for an Azure OpenAI pipeli
 - `pipeline/function_app.py` - contains the standard logic for handling HTTP requests and invoking the pipeline leveraging [Azure Durable functions function chaining pattern](https://learn.microsoft.com/en-us/azure/azure-functions/durable/durable-functions-sequence?tabs=csharp). This file controls the high level orchestration logic for each step in the pipeline, while the logic for each step is contained within the `activities` directory
 - `pipeline/activities` - contains each of the steps in the pipeline
   - runDocIntel.py - runs an OCR job on the blob, returns a text string with the content
-  - callAoai.py - retrieves prompt instructions and sends prompt instructions + text content from previous step to AzureOpenAI to generate a JSON output that extracts key content from the input blob
+  - callAiFoundry.py - retrieves prompt instructions and sends prompt instructions + text content from previous step to AzureOpenAI to generate a JSON output that extracts key content from the input blob
   - writeToBlob.py - writes the resulting JSON to blob storage to be consumed by a frontend UI or downloaded as a report
 
 The intent is for this base use case to be updated by the developer to meet the specific customer's use case.
@@ -90,13 +90,13 @@ Starting the function app locally helps you quickly troubleshoot issues and add 
 
 - Linux / WSL
   - Ensure Storage accounts enable shared key access (Azure Portal > Storage Account > Configuration). May need to refresh page to ensure update was effective
-  - Get Remote settings from the function app: `./scripts/getRemoteSettings.sh`\
+  - Get Remote settings from the function app: `./scripts/startLocal.sh`\
   - Check to ensure that Blob Connections strings are present in local.settings.json
   - Start the venv and the function app locally `./scripts/startLocal.sh`
 
 - Windows / PWSH
   - Ensure Storage accounts enable shared key access (Azure Portal > Storage Account > Configuration). May need to refresh page to ensure update was effective
-  - Get Remote settings from the function app: `./scripts/getRemoteSettings.ps1`
+  - Get Remote settings from the function app: `./scripts/startLocal.ps1`
   - Check to ensure that Blob Connections strings are present in local.settings.json
   - Start the venv and the function app locally `./scripts/startLocal.ps1`
 
@@ -123,7 +123,7 @@ To deploy this accelerator in a network isolated environment with private endpoi
 ### Common Issues
 1. "The deployment pipeline appears to complete without error, but no functions appear in my Azure portal.
 - Check Logs > Exceptions
-- If there is an issue in the Configuration.py, it is possible that the function is not authenticating successfully with App Config.
+- If there is an issue in `pipeline/configuration/configuration.py`, check authentication to App Configuration.
   - Check that appropriate IAM roles are assigned
   - Check the DefaultAzureCredential settings and ensure that they make sense
 - Attempt to deploy the function app locally to confirm that there are no version or ModuleNotFound errors preventing start up.
@@ -134,26 +134,11 @@ To deploy this accelerator in a network isolated environment with private endpoi
 - Try different regions and redeploy. The quota dashboard is not accurate. Attempt to deploy in West US2.
 
 --------------------------------------------------------------------------------
-##  MIT License
-https://opensource.org/license/MIT 
+## License
 
-Copyright (c) 2025 Mark Remmey
+See [LICENSE](LICENSE) for the license and copyright notice.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+## Validation and configuration
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
+Run `python -m pip install -r pipeline/requirements-dev.txt`, `python -m pytest -q`, and `python -m ruff check pipeline scripts`.

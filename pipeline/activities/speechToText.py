@@ -3,6 +3,7 @@ import azure.durable_functions as df
 import requests
 import time
 import logging
+from pipelineUtils.content_logging import content_logging_enabled
 
 from configuration import Configuration
 
@@ -67,7 +68,8 @@ def run(blob_input: dict):
             }
         }
 
-        logging.info(f"Submitting transcription request for blob: {blob_name} in container: {container} with payload: {payload}")
+        if content_logging_enabled():
+            logging.info(f"Submitting transcription request for blob: {blob_name} in container: {container} with payload: {payload}")
         response = requests.post(url, json=payload, headers=headers)
         transcription_url = response.json()['self']
 

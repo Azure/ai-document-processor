@@ -64,16 +64,14 @@ class Configuration:
         except Exception as e:
             try:
                 
-                logger.info(f"Using AZURE_APPCONFIG_CONNECTION_STRING for configuration: {os.environ['AZURE_APPCONFIG_CONNECTION_STRING']}")
                 connection_string = os.environ["AZURE_APPCONFIG_CONNECTION_STRING"]
-                logging.info(f"Using connection string: {connection_string}")
                 # Connect to Azure App Configuration using a connection string.
                 self.config = load(
                     connection_string=connection_string, 
                     key_vault_options=AzureAppConfigurationKeyVaultOptions(credential=self.credential)
                 )
             except Exception as e:
-                raise Exception("Unable to connect to Azure App Configuration. Please check your connection string or endpoint. Error: " + str(e))
+                raise RuntimeError("Unable to connect to Azure App Configuration. Please check your connection string or endpoint. Error type: " + type(e).__name__) from None
 
     # Connect to Azure App Configuration.
 
@@ -84,11 +82,11 @@ class Configuration:
 
         value = None
 
-        allow_env_vars = False
+        allow_env_vars = True
         if "allow_environment_variables" in os.environ:
-            allow_env_vars = bool(os.environ[
+            allow_env_vars = os.environ[
                     "allow_environment_variables"
-                    ])
+                    ].strip().lower() in ['true', '1', 'yes']
 
         if allow_env_vars is True:
             value = os.environ.get(key)
@@ -127,7 +125,7 @@ class Configuration:
     )
     def get_config_with_retry(self, name):
         try:
-            return self.config[name]
+            return self.config.get(name)
         except RetryError:
             pass
 

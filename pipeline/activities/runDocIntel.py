@@ -1,5 +1,6 @@
 import azure.durable_functions as df
 import logging
+from pipelineUtils.content_logging import content_logging_enabled
 from pipelineUtils.blob_functions import list_blobs, get_blob_content, write_to_blob
 from pipelineUtils import get_month_date
 # Libraries used in the future Document Processing client code
@@ -47,14 +48,17 @@ def extract_text_from_blob(blob_input: dict):
         )
 
         
-        logging.info(f"Starting analyze document: {blob_content[:100]}...")  # Log the first 50 bytes of the file for debugging}")
+        if content_logging_enabled():
+            logging.info(f"Starting analyze document: {blob_content[:100]}...")  # Log the first 50 bytes of the file for debugging}")
         poller = client.begin_analyze_document(
             # AnalyzeDocumentRequest Class: https://learn.microsoft.com/en-us/python/api/azure-ai-documentintelligence/azure.ai.documentintelligence.models.analyzedocumentrequest?view=azure-python
             "prebuilt-read", AnalyzeDocumentRequest(bytes_source=blob_content)
         )
         
         result: AnalyzeResult = poller.result()
-        logging.info(f"Analyze document completed with status: {result}")
+        if content_logging_enabled():
+            logging.info(f"Analyze document completed with status: {result}")
+        paragraphs = ""
         if result.paragraphs:    
             paragraphs = "\n".join([paragraph.content for paragraph in result.paragraphs])            
         

@@ -7,8 +7,8 @@ This project has enhanced tracing enabled in `pipeline/host.json` for better obs
   "extensions": {
     "durableTask": {
       "tracing": {
-        "traceInputsAndOutputs": true,
-        "traceReplayEvents": true,
+        "traceInputsAndOutputs": false,
+        "traceReplayEvents": false,
         "distributedTracingEnabled": true,
         "version": "V2"
       }
@@ -26,8 +26,8 @@ This project has enhanced tracing enabled in `pipeline/host.json` for better obs
 
 | Setting                       | Value           | What It Enables                                                               |
 | ----------------------------- | --------------- | ----------------------------------------------------------------------------- |
-| `traceInputsAndOutputs`     | `true`        | Logs actual data passed to/from activities (prompts, payloads, blob URIs)     |
-| `traceReplayEvents`         | `true`        | Logs orchestrator replay events showing retry attempts and re-execution flow  |
+| `traceInputsAndOutputs`     | `false`        | Disables activity payload logging by default     |
+| `traceReplayEvents`         | `false`        | Disables replay-event logging by default  |
 | `distributedTracingEnabled` | `true`        | Correlates ALL traces with a single `operation_Id` for end-to-end debugging |
 | `version`                   | `V2`          | Uses newer tracing format with better App Insights integration                |
 | `Host.Triggers.DurableTask` | `Information` | More detailed trigger-level logging                                           |
@@ -75,20 +75,29 @@ traces
 | take 50
 ```
 
-#### Query 4: View Activity Inputs/Outputs
+#### Query 4: Check for unexpected activity payload logging
 
 ```kusto
-// See actual data passed to activities (enabled by traceInputsAndOutputs)
+// Expected to return no activity payloads with the default settings
 traces 
 | where timestamp > ago(1h)
-| where message contains "Input:" or message contains "Output:"
+| extend payloadMessage = iff(tostring(customDimensions["Category"]) == "Host.Triggers.DurableTask",
+    replace_regex(message, @"(?i)\b(Input|Output): \(Redacted [0-9]+ characters\)\. State:", "State:"), message)
+| where payloadMessage contains "Input:" or payloadMessage contains "Output:"
 | project timestamp, message
 | order by timestamp desc
 ```
 
-### Sample End-to-End Trace Output
+Durable emits input/output size metadata even when payload tracing is disabled.
+This query excludes only its exact `(Redacted N characters). State:` placeholder,
+not an entire message containing the word `Redacted`. Actual payload text and
+messages with an additional unredacted input/output still match. No rows is
+expected with the default payload-logging settings; this checks framework payload
+traces, not every possible application log.
 
-With enhanced tracing, you'll see the complete flow in App Insights:
+### Example of historical verbose tracing
+
+The following illustrates older verbose logging. Content is no longer logged by default:
 
 ```
 Timestamp   | Type       | Name                        | Message
@@ -119,7 +128,7 @@ The Durable Functions Monitor VS Code extension shows orchestration-level detail
 **App Insights with enhanced tracing adds:**
 
 - Correlated `operation_Id` across ALL activities
-- Actual data payloads (prompts, responses)
+- Payload size metadata by default; actual payloads only when explicitly enabled
 - Retry events and failure details
 - Performance timing across the entire flow
 - Integration with Azure Monitor dashboards and alerts
@@ -128,10 +137,25 @@ The Durable Functions Monitor VS Code extension shows orchestration-level detail
 
 | Symptom                    | KQL Query                                                                       |
 | -------------------------- | ------------------------------------------------------------------------------- |
-| Find 429 rate limit errors | `traces \| where message contains "429"`                                       |
-| See retry attempts         | `traces \| where message contains "Retry attempt"`                             |
+| Find recorded HTTP 429 responses | `union requests, dependencies \| where resultCode == "429"`                    |
+| Inspect activity retry candidates | `traces \| where tostring(customDimensions["prop__functionType"]) == "Activity" \| where tostring(customDimensions["prop__state"]) in ("Scheduled", "Failed") \| project timestamp, operation_Id, customDimensions, message` |
 | Find failed activities     | `requests \| where success == false \| where name contains "activity"`          |
 | Check activity duration    | `requests \| where name contains "activity" \| summarize avg(duration) by name` |
+
+The HTTP 429 and failed-activity queries are error-only checks: no rows is expected
+when the selected telemetry window contains no corresponding failures. First use
+the document-name, flow and activity-duration queries to verify that the processed
+document's telemetry is present. Zero error rows alone does not prove ingestion
+or rule out failures missing from telemetry. `resultCode` matches recorded HTTP
+status, unlike `429` appearing in a document ID, ETag, sequence number or duration.
+
+Retry candidates use the existing [Durable tracking fields](https://learn.microsoft.com/en-us/azure/azure-functions/durable-functions-diagnostics#tracking-data-reference).
+Scheduled rows include first attempts. Correlate the instance, function and task
+event IDs with failures and the Durable history before calling a later schedule a
+retry; the number of these rows is not a retry count. This project does not emit a
+literal `Retry attempt` application log. Normal activity scheduling should return
+rows even when no retry was necessary. Scope all queries to the intended app and
+processing time window in Application Insights.
 
 ---
 
@@ -218,7 +242,7 @@ If not specified, it defaults to the **Function App name**.
 
 For this project (ADP-Durable), check:
 
-- [host.json](../ADPG-Durable/ai-document-processor/pipeline/host.json)
+- [host.json](../pipeline/host.json)
 
 ## Troubleshooting
 
