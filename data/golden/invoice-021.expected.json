@@ -1,0 +1,9 @@
+{
+  "invoice_number": "INV-00021",
+  "vendor": "Contoso",
+  "invoice_date": "2026-11-22",
+  "purchase_order": "PO-00021",
+  "total": 1684.75,
+  "currency": "USD",
+  "marker": "ZEBRA-invoice-00021"
+}

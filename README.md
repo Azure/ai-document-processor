@@ -142,3 +142,4 @@ See [LICENSE](LICENSE) for the license and copyright notice.
 ## Validation and configuration
 
 Run `python -m pip install -r pipeline/requirements-dev.txt`, `python -m pytest -q`, and `python -m ruff check pipeline scripts`.
+See [pipeline options](docs/pipelineConfiguration.md), [evaluation](docs/evaluation.md), and [dependency compatibility](docs/dependencies.md).

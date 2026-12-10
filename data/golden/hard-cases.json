@@ -1,0 +1,62 @@
+[
+  {
+    "document": "hard-026-scanned.pdf",
+    "kind": "scanned",
+    "description": "Raster-only scan at 150 DPI"
+  },
+  {
+    "document": "hard-027-rotated.pdf",
+    "kind": "rotated",
+    "description": "Page rotated 90 degrees"
+  },
+  {
+    "document": "hard-028-euro.pdf",
+    "kind": "euro",
+    "description": "EUR with decimal-comma amounts"
+  },
+  {
+    "document": "hard-029-canadian.pdf",
+    "kind": "canadian",
+    "description": "CAD currency with dollar symbol"
+  },
+  {
+    "document": "hard-030-missing-po.pdf",
+    "kind": "missing-po",
+    "description": "Purchase order field absent"
+  },
+  {
+    "document": "hard-031-two-totals.pdf",
+    "kind": "two-totals",
+    "description": "Subtotal, tax and final amount due"
+  },
+  {
+    "document": "hard-032-long-vendor.pdf",
+    "kind": "long-vendor",
+    "description": "Long vendor name wrapped over two lines"
+  },
+  {
+    "document": "hard-033-two-pages.pdf",
+    "kind": "two-pages",
+    "description": "Identity on page one, final total on page two"
+  },
+  {
+    "document": "hard-034-credit.pdf",
+    "kind": "credit",
+    "description": "Negative credit total with parentheses"
+  },
+  {
+    "document": "hard-035-paid-balance.pdf",
+    "kind": "paid-balance",
+    "description": "Invoice total distinct from paid amount and zero balance"
+  },
+  {
+    "document": "hard-036-date-labels.pdf",
+    "kind": "date-labels",
+    "description": "Invoice date among service and due dates"
+  },
+  {
+    "document": "hard-037-scan-rotated.pdf",
+    "kind": "scan-rotated",
+    "description": "Raster-only rotated scan with gray background"
+  }
+]

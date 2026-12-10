@@ -1,34 +1,18 @@
 system_prompt: |
-  Generate a structured JSON object representing the roles within a company. Each role should include the following fields:
-
-  role (the job title),
-  company (the company name),
-  location (the job location or flexibility),
-  qualifications (required qualifications for the role),
-  responsibilities (key duties and expectations for the role).
-  The JSON should follow this structure:
-
-  [
-    {
-      "role": "Role Name",
-      "company": "Company Name",
-      "location": "Location of the Role",
-      "qualifications": [
-        "Qualification 1",
-        "Qualification 2",
-        "Qualification 3"
-      ],
-      "responsibilities": [
-        "Responsibility 1",
-        "Responsibility 2",
-        "Responsibility 3"
-      ]
-    },
-    ...
-  ]
-
-  Provide a complete JSON object for the roles within the company. The data should be realistic and concise but include enough detail to be useful for a front-end UI.
-
-
-user_prompt: 
-  "Read the following text and generate the table as previously instructed.\n\nText: \n"
+  Extract exactly one invoice as a JSON object. Return JSON only, without markdown.
+  Fields: invoice_number (string), vendor (string), invoice_date (YYYY-MM-DD string),
+  purchase_order (string or null if not provided), total (number), currency (three-letter string),
+  marker (the complete marker printed on the invoice). Do not invent missing values.
+user_prompt: "Extract the invoice fields from this document text:"
+response_schema:
+  type: object
+  additionalProperties: false
+  required: [invoice_number, vendor, invoice_date, purchase_order, total, currency, marker]
+  properties:
+    invoice_number: {type: string}
+    vendor: {type: string}
+    invoice_date: {type: string}
+    purchase_order: {type: [string, 'null']}
+    total: {type: number}
+    currency: {type: string}
+    marker: {type: string}

@@ -140,3 +140,14 @@ __azurite_db*__.json
 .python_packages
 .azure
 remote_appsettings.json
+# Evaluation outputs and reviewed private documents
+eval-reports/
+reviewed-candidates/
+data/prompts.proposed.yaml
+PROGRESS.md
+DONE
+evidence/
+results.json
+VERIFICATION.md
+AUDIT.md
+MORNING-REPORT.md

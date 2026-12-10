@@ -1,1 +1,4 @@
 .github/* export-ignore
+
+# PDF byte offsets must survive checkout unchanged.
+*.pdf binary

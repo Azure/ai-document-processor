@@ -1,0 +1,13 @@
+eval:
+  pass_mark: 0.90
+  timeout_minutes: 15
+  default_match: exact
+  key: invoice_number
+  fields:
+    total: {match: number, tolerance: 0.01, min: 0.95}
+    invoice_date: {match: date}
+    vendor: {match: text}
+tune:
+  holdout_percent: 30
+  max_rounds: 3
+  min_gain: 0.02
