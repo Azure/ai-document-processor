@@ -49,14 +49,41 @@ For private endpoints, use the [private deployment setup](docs/privateNetworking
 before provisioning; creating a new jump VM requires its ARM-first handoff.
 The `azd up` sequence below applies to public deployment.
 
-1. Fork repo to your GH account
-2. Clone your forked repo
-3. To deploy bicep template run:
-  - az login
-  - azd auth login
-  - azd up
-  - Enter your User Principal ID when prompted
-  - To get your User principal ID run `az ad signed-in-user show --query id -o tsv`
+Fork and clone this repository, then install the [deployment hook prerequisites](docs/evaluation.md).
+Sign in with Azure CLI and Azure Developer CLI for the same tenant and subscription.
+The provisioning identity needs permission to create resources and assign the RBAC roles
+in the target group. The public route uses Event Grid and authenticated data-plane access
+to the new services during provisioning.
+
+For an interactive user, run `azd up` and supply the object ID returned by
+`az ad signed-in-user show --query id -o tsv`. For a non-interactive public installation,
+the following PowerShell example uses an existing resource group and a service principal
+already signed in to both CLIs. Set `ADP_ENVIRONMENT`, `ADP_RESOURCE_GROUP`, `ADP_LOCATION`,
+`ADP_MODEL_LOCATION` and `ADP_PROVISIONER_OBJECT_ID` for your deployment. The object ID
+belongs to the enterprise application (service principal), distinct from its client ID.
+Choose `Dedicated` or `FlexConsumption` for `ADP_HOST_PLAN`.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$subscription = az account show --query id -o tsv
+$tenant = az account show --query tenantId -o tsv
+azd env new $env:ADP_ENVIRONMENT --subscription $subscription --location $env:ADP_LOCATION --no-prompt
+azd env set "AZURE_RESOURCE_GROUP=$env:ADP_RESOURCE_GROUP" "AZURE_TENANT_ID=$tenant" `
+    "AZURE_PRINCIPAL_ID=$env:ADP_PROVISIONER_OBJECT_ID" "AZURE_PRINCIPAL_TYPE=ServicePrincipal" `
+    "FUNCTION_APP_HOST_PLAN=$env:ADP_HOST_PLAN" "AOAI_LOCATION=$env:ADP_MODEL_LOCATION" `
+    AZURE_NETWORK_ISOLATION=false AZURE_DEPLOY_VM=false AZURE_DEPLOY_VPN=false `
+    AI_VISION_ENABLED=false AOAI_MULTI_MODAL=false HUMAN_REVIEW_ENABLED=true --no-prompt
+# The template requires this secure input even for public installs without a VM.
+# Its disposable value stays in the ignored, local environment configuration.
+azd env config set infra.parameters.vmUserInitialPassword ([guid]::NewGuid().ToString('N') + 'aA7!') --no-prompt | Out-Null
+azd up --no-prompt
+```
+
+Choose a model region with quota for the template's deployment. For authenticated
+reviewers, configure [Entra roles and the application registration](docs/humanReview.md#entra-identity-and-roles).
+The [review guide](docs/humanReview.md) also covers invoice rules, operator actions and
+verification of released output.
 
 #### Deployment Options
  - functionAppHostPlan 
