@@ -98,6 +98,12 @@ def run_locked(args):
         records = run_records(api, prefix)
         if coverage(records, names)['missing'] or {item['id'] for item in records} != set(report['case_ids']):
             raise RuntimeError('Case coverage changed before approval continuation')
+        if getattr(args, 'until_waiting', False):
+            if report['approvals'] or any(record['status'] != 'awaiting_review' for record in records):
+                raise RuntimeError('Waiting checkpoint requires all original cases open and zero approval attempts')
+            report.update(state='awaiting_approvals', waiting_checkpoint_utc=utc())
+            print('All reserved cases are waiting. Continue this journal with --resume to submit approvals.')
+            return 0
         report.setdefault('approval_started_utc', utc())
         save(args.journal, report)
 
@@ -153,6 +159,8 @@ if __name__ == '__main__':
     options = parser(__doc__)
     options.add_argument('--journal', type=Path, default=Path('eval-reports/load.json'))
     options.add_argument('--resume', action='store_true', help='Reconcile and continue the same reserved run')
+    options.add_argument('--until-waiting', action='store_true',
+                         help='Stop after verifying every case is waiting, before submitting approvals')
     options.add_argument('--workers', type=int, default=8)
     options.add_argument('--app', required=True)
     options.add_argument('--resource-group', required=True)

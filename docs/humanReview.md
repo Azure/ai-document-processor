@@ -418,6 +418,10 @@ python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --
 The journal reserves the run before its first upload and each approval before its
 POST. The tool reports completion only after every reserved case reaches gold.
 It checks pending acknowledgements by reading case state.
+To inspect a full open queue before approvals begin, add `--until-waiting`
+to the first invocation. The journal records `awaiting_approvals` and contains
+the original case IDs. This checkpoint submits zero decisions. Continue with
+`--resume` and omit `--until-waiting` to finish the same cohort.
 An existing journal prevents another load reservation. After interruption, retain
 the journal, input directory and receipt directory together. Continue that same
 run with the same target arguments and `--resume`; each segment is bounded to at

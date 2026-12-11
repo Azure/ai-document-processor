@@ -2,6 +2,12 @@
 
 ## Unreleased pipeline fixes
 
+Approval callers can supply a stable command ID. The load client records it
+before submission, reconciles ambiguous responses with case history and counts
+distinct recorded decisions as well as gold outputs. An optional waiting
+checkpoint lets operators inspect queue pagination before any approval.
+
+
 Private Azure Monitor endpoints associate all five existing DNS zones, including
 the workspace ingestion, agent and solution-pack endpoints.
 

@@ -3,9 +3,11 @@ import hashlib
 import json
 from types import SimpleNamespace
 from pathlib import Path
+from unittest.mock import Mock
 import pytest
 from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 import loadTestJournal as recovery
+import reviewLoadTest
 from reviewLoadTest import COUNT
 
 
@@ -298,3 +300,38 @@ def test_unknown_history_function_or_running_case_does_not_report_zero(journal):
     result = recovery.summarize_histories(journal.report, observations)
     assert result['record_write_failed_attempts'] is None
     assert len(result['unresolved_history_names']) == 3000
+
+@pytest.mark.parametrize("final_state", ["awaiting_review", "cancelled"])
+def test_until_waiting_stops_before_approval(tmp_path, monkeypatch, final_state):
+    args = SimpleNamespace(journal=tmp_path / "load.json", until_waiting=True, workers=1,
+                           timeout_seconds=60, storage="data", url="https://unit.invalid/api",
+                           app="app", resource_group="group", subscription="sub", tenant="tenant")
+    store = Mock()
+    store.get_blob_client.return_value.download_blob.return_value.readall.return_value = (
+        b"review: {mode: always, approvals_required: 1}")
+    api = SimpleNamespace(deadline=reviewLoadTest.time.monotonic() + 60, session=Mock())
+    monkeypatch.setattr(reviewLoadTest, "COUNT", 2)
+    monkeypatch.setattr(reviewLoadTest, "clients", lambda args: (api, store))
+    monkeypatch.setattr(reviewLoadTest, "azure", lambda *args: [
+        {"name": "BUILD_COMMIT", "value": "abc"},
+        {"name": "HUMAN_REVIEW_ENABLED", "value": "true"}])
+    records = []
+    def upload(journal, storage, index, name):
+        identifier = recovery.case_id(name, str(index))
+        journal.report["uploads"][name] = {"etag": str(index), "case_id": identifier}
+        records.append({"id": identifier, "document_name": name, "status": "awaiting_review"})
+    monkeypatch.setattr(recovery.Journal, "upload", upload)
+    def listing(api, prefix):
+        if "case_ids" in json.loads(args.journal.read_text()):
+            return [dict(record, status=final_state) for record in records]
+        return records
+    monkeypatch.setattr(reviewLoadTest, "run_records", listing)
+    if final_state == "awaiting_review":
+        assert reviewLoadTest.run(args) == 0
+        assert json.loads(args.journal.read_text())["state"] == "awaiting_approvals"
+    else:
+        with pytest.raises(RuntimeError, match="Waiting checkpoint"):
+            reviewLoadTest.run(args)
+    saved = json.loads(args.journal.read_text())
+    assert len(saved["case_ids"]) == 2 and saved["approvals"] == {}
+    assert "approval_started_utc" not in saved and "gold_count" not in saved
