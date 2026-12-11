@@ -338,6 +338,14 @@ space. The measured polling path keeps the existing public endpoints disabled.
 
 ## Private App Configuration initialization
 
+Complete the private seed before publishing the Function App. The Python
+worker reads required configuration while loading its functions. If deployment
+succeeds but the function list is empty and health returns HTTP 404, check
+that the seed completed for this store under the designated identity. Follow
+the verification steps below. When recovering an app that was already
+published against an empty store, restart the Function App after the seed
+succeeds, then check the function list and health again.
+
 Public stores retain their existing ARM key-value deployment. Private stores omit
 those child writes: ARM deployment to a private store requires additional ARM
 private-link infrastructure, not just the App Configuration private endpoint.

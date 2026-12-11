@@ -5,9 +5,14 @@ The sample contains 37 fictional invoices and their known answers: the original
 score checks the mechanism; it does not estimate accuracy on customer documents.
 Keep customer examples and exported documents in private storage or a private fork.
 
-Install Python 3.11 or later and the development dependencies from the repository root:
+Install Python 3.11 or later and Node.js. The review-page test runs JavaScript
+with the `node` executable. On Linux, install PowerShell 7 (`pwsh`) to run
+the VM installer tests too. Pytest skips those tests if PowerShell is unavailable.
+From the repository root, install the Python development dependencies and run
+the checks:
 
 ```sh
+node --version
 python -m pip install -r pipeline/requirements-dev.txt
 python -m pytest -q
 python -m ruff check pipeline scripts
