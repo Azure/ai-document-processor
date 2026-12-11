@@ -16,6 +16,58 @@ Choose the hosting plan and input route before provisioning.
 For private networking, set `AZURE_NETWORK_ISOLATION=true` and run data-plane
 commands from the VNet. Follow the [private installation guide](privateNetworking.md).
 
+### Verify a fresh installation
+
+Use the shipped invoice prompts and review rules with `HUMAN_REVIEW_ENABLED=true`.
+On the selected installation's data-plane runner, set `AZURE_STORAGE_ACCOUNT`
+to its data account and `REVIEW_URL` to its HTTPS API base ending in `/api`.
+Supply either a review function key or an Entra access token with the approver
+role, as described below. Use a fresh group before loading any other invoices.
+From the root of the deployed checkout, run this PowerShell 7.4 example.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$prefix = 'install-' + [guid]::NewGuid().ToString('N')
+$headers = if ($env:REVIEW_ACCESS_TOKEN) {
+    @{Authorization = "Bearer $env:REVIEW_ACCESS_TOKEN"}
+} else {
+    @{'x-functions-key' = $env:FUNCTION_KEY}
+}
+foreach ($n in '001', '002') {
+    az storage blob upload --auth-mode login --account-name $env:AZURE_STORAGE_ACCOUNT --container-name bronze --name "$prefix/invoice-$n.pdf" --file "data/golden/invoice-$n.pdf" --overwrite false --only-show-errors --output none
+}
+$until = [datetime]::UtcNow.AddMinutes(20)
+do {
+    $waiting = Invoke-RestMethod "$env:REVIEW_URL/reviews?status=awaiting_review&limit=100" -Headers $headers -TimeoutSec 30
+    $flagged = $waiting.items | Where-Object { $_.document_name -ceq "$prefix/invoice-002.pdf" }
+    if ($flagged) { break }
+    Start-Sleep -Seconds 5
+} while ([datetime]::UtcNow -lt $until)
+if (-not $flagged) { throw 'The flagged invoice did not reach review' }
+$body = @{decision = 'approve'; actor = 'install-reviewer'} | ConvertTo-Json
+$command = Invoke-RestMethod "$env:REVIEW_URL/reviews/$($flagged.id)/decision" -Method Post -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 30
+if (-not $command.command_id) { throw 'Approval command ID missing' }
+$until = [datetime]::UtcNow.AddMinutes(20)
+do {
+    $case = Invoke-RestMethod "$env:REVIEW_URL/reviews/$($flagged.id)" -Headers $headers -TimeoutSec 30
+    $cleanExists = az storage blob exists --auth-mode login --account-name $env:AZURE_STORAGE_ACCOUNT --container-name gold --name "$prefix/invoice-001.pdf-output.json" --query exists --output tsv --only-show-errors
+    if ($case.status -eq 'completed' -and $cleanExists -eq 'true') { break }
+    Start-Sleep -Seconds 5
+} while ([datetime]::UtcNow -lt $until)
+if ($case.status -ne 'completed' -or $case.approvals.Count -ne 1 -or $case.approvals[0].command_id -cne $command.command_id) { throw 'Recorded approval did not match' }
+$clean = az storage blob show --auth-mode login --account-name $env:AZURE_STORAGE_ACCOUNT --container-name gold --name "$prefix/invoice-001.pdf-output.json" --query metadata -o json | ConvertFrom-Json
+$reviewed = az storage blob show --auth-mode login --account-name $env:AZURE_STORAGE_ACCOUNT --container-name gold --name $case.gold_path --query metadata -o json | ConvertFrom-Json
+if ($clean.released_by -ne 'rule' -or $reviewed.released_by -ne 'person' -or $reviewed.case_id -cne $flagged.id) { throw 'Gold metadata differs from the two expected releases' }
+$clean, $reviewed
+```
+
+The first invoice uses an allowed vendor and qualifies for automatic release.
+The second uses a vendor outside the configured list. Its review history and the
+gold blob should carry the corresponding command ID and case ID, respectively.
+
+### Review settings
+
 With `HUMAN_REVIEW_ENABLED=false` (the default), documents follow the existing
 extraction path and produce only silver output. When enabled, each new instance
 captures the review settings and the contents of `prompts/review.yaml`. Updating
