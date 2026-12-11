@@ -1,4 +1,4 @@
-"""One 3,000-document test with a journal. Never automatically repeat a submission."""
+"""One 3,000-document test with a journal. Recover ambiguous approvals within the same reservation."""
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 from pathlib import Path
@@ -151,7 +151,7 @@ def run_locked(args):
 if __name__ == '__main__':
     options = parser(__doc__)
     options.add_argument('--journal', type=Path, default=Path('eval-reports/load.json'))
-    options.add_argument('--resume', action='store_true', help='Continue the same journal; never reserve a new run or resend an approval')
+    options.add_argument('--resume', action='store_true', help='Reconcile and continue the same reserved run')
     options.add_argument('--workers', type=int, default=8)
     options.add_argument('--app', required=True)
     options.add_argument('--resource-group', required=True)

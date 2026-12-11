@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import threading
 import uuid
+
+import requests
 from azure.core import MatchConditions
 from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 from makeSampleInvoices import make_invoice
@@ -144,32 +146,87 @@ class Journal:
             self.error('upload-error', error, name=name)
             raise
 
+    def confirmed_approval(self, client, name, upload, entry):
+        identifier = upload['case_id']
+        live = client.get('reviews/' + identifier)
+        if (live['id'] != identifier or live['document_name'] != name
+                or live['source_etag'] != upload['etag'] or live.get('approvals_required') != 1):
+            raise ValueError('Approval recovery requires the original single-approval case')
+        votes = {vote['command_id'] for vote in live['approvals']}
+        for event in live['history']:
+            if event['event'] != 'approved' or event.get('command_id') not in votes:
+                continue
+            if 'reference' in entry:
+                matches = event.get('comment') == entry['reference']
+            else:
+                # Older journals submitted this actor with an empty comment.
+                matches = event.get('actor') == 'synthetic-load-reviewer' and not event.get('comment')
+            if matches:
+                with self.lock:
+                    entry.update(state='confirmed', command_id=event['command_id'])
+                    self.save()
+                return True
+        if live['status'] != 'awaiting_review' or votes:
+            raise RuntimeError('Original load approval cannot be confirmed for ' + identifier)
+        return False
+
     def approve(self, client, record):
         identifier = record['id']
-        expected = {entry.get('case_id') for entry in self.report['uploads'].values()}
-        if identifier not in expected or record.get('document_name') not in self.report['names']:
+        name = record['document_name']
+        upload = self.report['uploads'].get(name)
+        if not upload or upload.get('case_id') != identifier or name not in self.report['names']:
             raise ValueError('Approval outside reserved cases')
+        path = f'reviews/{identifier}'
         with self.lock:
-            if identifier in self.report['approvals']:
-                # A waiting read cannot prove an earlier POST was never accepted. Never resend.
-                return
-            self.report['approvals'][identifier] = {'state': 'submitting', 'utc': utc()}
-            self.save()
+            entry = self.report['approvals'].get(identifier)
+            continuing = entry is not None
+            if entry is None:
+                if (record.get('status') != 'awaiting_review' or record.get('approvals_required') != 1
+                        or record.get('source_etag') != upload['etag'] or record.get('approvals') != []):
+                    raise ValueError('Expected an unapproved single-approval case for the reserved upload')
+                # The API includes comments in its durable approval history. Keep the
+                # same reference across timeouts, restarts and server-side revisions.
+                entry = {'state': 'submitting', 'utc': utc(), 'reference': str(uuid.uuid4())}
+                self.report['approvals'][identifier] = entry
+                self.save()
+        if entry.get('http_status') in (202, 503) or entry['state'] == 'confirmed':
+            return
+        if entry.get('http_status') not in (None, 409):
+            raise RuntimeError('Prior approval returned HTTP ' + str(entry['http_status']))
+        body = {'decision': 'approve', 'actor': 'synthetic-load-reviewer'}
+        if 'reference' in entry:
+            body['comment'] = entry['reference']
+
+        # A late first request can race the repeat. This specific workflow
+        # consumes only one approval before leaving its single-review gate.
+        if continuing and self.confirmed_approval(client, name, upload, entry):
+            return
+        attempts = 1 if continuing else 2
+        for attempt in range(1, attempts + 1):
+            try:
+                response = client.request('POST', path + '/decision', body)
+                break
+            except (requests.Timeout, requests.ConnectionError, TimeoutError) as error:
+                self.receipt('approval-error', case_id=identifier, error=type(error).__name__ + ': ' + str(error))
+                if self.confirmed_approval(client, name, upload, entry):
+                    return
+                if attempt == attempts:
+                    raise
         try:
-            response = client.request('POST', f'reviews/{identifier}/decision',
-                                      {'decision': 'approve', 'actor': 'synthetic-load-reviewer'})
             receipt = self.receipt('approval-response', case_id=identifier, http_status=response.status_code,
                                    body=response.text)
             try:
-                body = json.loads(response.text)
+                reply = json.loads(response.text)
             except (ValueError, TypeError):
-                body = {}
+                reply = {}
             with self.lock:
                 self.report['approvals'][identifier].update(state='responded', http_status=response.status_code,
-                    receipt=receipt, finished_utc=utc(),
-                    pending_confirmation=response.status_code == 202 and isinstance(body, dict)
-                    and body.get('accepted') is True and body.get('confirmation') == 'pending')
+                    receipt=receipt, finished_utc=utc(), command_id=reply.get('command_id') if isinstance(reply, dict) else None,
+                    pending_confirmation=response.status_code == 202 and isinstance(reply, dict)
+                    and reply.get('accepted') is True and reply.get('confirmation') == 'pending')
                 self.save()
+            if response.status_code == 409 and not self.confirmed_approval(client, name, upload, entry):
+                raise RuntimeError('Approval conflicted without a recorded decision for ' + identifier)
             if response.status_code not in (202, 409, 503):
                 raise RuntimeError('Approval returned HTTP ' + str(response.status_code))
         except Exception as error:

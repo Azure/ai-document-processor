@@ -362,8 +362,8 @@ python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --
 ```
 
 The journal reserves the run before its first upload and each approval before its
-POST. A timeout produces an incomplete report, never a smaller passing load. A
-delayed acknowledgement is reconciled by reading state, not resending an approval.
+POST. The tool reports completion only after every reserved case reaches gold.
+It checks pending acknowledgements by reading case state.
 An existing journal prevents another load reservation. After interruption, retain
 the journal, input directory and receipt directory together. Continue that same
 run with the same target arguments and `--resume`; each segment is bounded to at
@@ -376,8 +376,13 @@ python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --
 
 Continuation checks the original bytes and ETags, and never overwrites an input.
 An uncertain upload is read back before conditional creation of the same bytes.
-An approval already recorded as submitting is never sent again, even if the case
-still appears waiting; a lost reply remains unknown until state is reconciled.
+Each load approval keeps the same reference in its journal and review comment.
+After a transport timeout, the tool reads the original case. A matching recorded
+approval finishes that command. If the same source ETag is still waiting for one
+approval and has no votes, it can repeat the identical decision once. A late
+first request and its repeat can produce only one vote at that gate. A second
+timeout leaves the journal available for an explicit resume. Older journals
+reuse their original payload. Accepted or pending responses are never resent.
 Pending-confirmation 202 responses, legacy HTTP 503 responses and unknown HTTP
 outcomes are counted separately. A 202 alone is not completion; final case status
 and gold metadata still have to reconcile. Timings
