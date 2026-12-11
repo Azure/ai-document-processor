@@ -1,6 +1,8 @@
 @description('Existing function app. Authentication is configured separately from application settings.')
 param functionAppName string
 param clientId string
+@description('Optional caller application (client) IDs for the App Service authentication policy.')
+param allowedClientIds string[] = []
 param tenantId string = subscription().tenantId
 @description('Leave empty for bearer-token-only callers; browser sign-in needs a secret setting.')
 param clientSecretSettingName string = ''
@@ -34,6 +36,11 @@ resource auth 'Microsoft.Web/sites/config@2024-04-01' = {
         }
         validation: {
           allowedAudiences: [clientId, 'api://${clientId}']
+          ...(!empty(allowedClientIds) ? {
+            defaultAuthorizationPolicy: {
+              allowedApplications: allowedClientIds
+            }
+          } : {})
         }
       }
     }

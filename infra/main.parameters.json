@@ -129,6 +129,9 @@
         "reviewAuthClientId": {
             "value": "${REVIEW_AUTH_CLIENT_ID=}"
         },
+        "reviewAuthAllowedClientIds": {
+            "value": "${REVIEW_AUTH_ALLOWED_CLIENT_IDS=}"
+        },
         "reviewAuthSecretUri": {
             "value": "${REVIEW_AUTH_SECRET_URI=}"
         },

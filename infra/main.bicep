@@ -89,6 +89,8 @@ param reviewContainerName string = 'reviews'
 param reviewConfigFile string = 'review.yaml'
 param releaseContainer string = 'gold'
 param reviewAuthClientId string = ''
+@description('Optional comma-separated application (client) IDs allowed to call the Entra review API.')
+param reviewAuthAllowedClientIds string = ''
 param reviewAuthSecretUri string = ''
 param reviewNotifySecretUri string = ''
 param reviewPageEnabled bool = false
@@ -1220,6 +1222,7 @@ module reviewAuthentication './modules/security/review-auth.bicep' = if (!empty(
   params: {
     functionAppName: processingFunctionApp.outputs.name
     clientId: reviewAuthClientId
+    allowedClientIds: empty(trim(reviewAuthAllowedClientIds)) ? [] : map(split(reviewAuthAllowedClientIds, ','), id => trim(id))
     clientSecretSettingName: empty(reviewAuthSecretUri) ? '' : 'REVIEW_AUTH_CLIENT_SECRET'
   }
 }

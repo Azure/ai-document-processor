@@ -152,6 +152,17 @@ For browser sign-in, also set `REVIEW_AUTH_CLIENT_SECRET` to the Key Vault refer
 and pass that setting name to the module. Restart after changing settings and
 check the input snapshot of a new case: an ARM readback can precede worker refresh.
 
+App Service can reject a signed caller before the review API sees its roles.
+If the Easy Auth diagnostic reports a client-application denial, set
+`REVIEW_AUTH_ALLOWED_CLIENT_IDS` in the azd environment to a comma-separated
+list of the approved callers' application (client) IDs. For a direct deployment
+of the authentication module, pass the same IDs as the `allowedClientIds` array.
+Include every intended client. For service-to-service calls, use each calling
+application's client ID. For delegated user sign-in, include the application
+that obtains the user's token. The review role assignments below still apply
+to the signed identity. Leaving the setting empty keeps the existing deployment
+default. [Microsoft's App Service authorization policy reference](https://learn.microsoft.com/azure/app-service/configure-authentication-provider-aad#use-a-built-in-authorization-policy)
+
 Assign app roles in Entra to users, groups or application service principals:
 
 | Operation | Required role |
