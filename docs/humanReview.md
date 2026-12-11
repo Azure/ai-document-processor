@@ -170,6 +170,18 @@ that obtains the user's token. The review role assignments below still apply
 to the signed identity. Leaving the setting empty keeps the existing deployment
 default. [Microsoft's App Service authorization policy reference](https://learn.microsoft.com/azure/app-service/configure-authentication-provider-aad#use-a-built-in-authorization-policy)
 
+After enabling sign-in on an Event Grid deployment, upload a **new** flagged
+invoice to `bronze`. Save its blob name and ETag. Check that the review API
+returns an `awaiting_review` case for that name and ETag without starting the
+orchestration yourself. If the upload succeeds but no case appears, check the
+system topic's event subscription and the failed operation in the resource
+group's Azure activity log. A **Storage Notification** 403 during registration
+points to the source storage account, before the review API checks any
+reviewer role. For perimeter-protected storage, inspect denied
+`GetBlobServiceProperties` requests in the same time window with the network
+owner. Once registration succeeds, repeat the upload with a new filename.
+A manually started case tests a different path.
+
 Before the first browser sign-in, assign the reviewer's role in the directory
 that hosts the review app. In the Microsoft Entra admin center, open
 **Enterprise applications** and select the review application by its application
@@ -191,6 +203,17 @@ role gets 403. The audit actor is the principal's object ID, even if the request
 body supplies another name. Two approvals must come from distinct object IDs.
 A second approval from the same identity returns 409. If a second person changes
 the proposed content, earlier approvals are cleared so both approve the same revision.
+
+To verify two-person approval, assign two test users `Review.Approver` and
+any role required by the matched rule. Set `approvals_required: 2` before
+uploading a fresh flagged invoice. Have each user sign in to the enabled page
+in a separate browser profile. After the first approval, read the case and
+verify `awaiting_review`, one entry in `approvals`, and no gold output. A
+second approval request from the first identity should return 409. After the
+other user approves the same content, verify two distinct user object IDs in
+`approvals`, a completed case, and a gold blob with that case ID. Retain the
+case ID, command IDs and gold metadata as evidence. Keep tokens, cookies and
+credential-bearing headers out of the evidence.
 
 For a bearer token acquired for `api://<application-client-id>`:
 
@@ -230,23 +253,39 @@ use a network-integrated Logic App or an appropriate API Management deployment.
 
 ## Teams recipe
 
-This connection needs a person to create and authorize the Power Automate flow.
+**Verification status:** This release has no end-to-end verification of a real
+Teams card. A webhook catcher can establish delivery of notification JSON.
+Testing Teams also requires a Power Automate flow, an authorized Teams
+connection, a test channel and a reviewer.
 
-1. Add an HTTP request trigger for the notification metadata above. Store its
-   callback address in Key Vault as the notification secret.
-2. On `opened` or `reminder`, post an Adaptive Card to the chosen Teams channel.
-   Show the filename, reasons without values, due time, and review-page link.
-3. Use the responder's delegated Entra identity to call the decision route with
-   Approve or Reject. An application credential represents the application,
-   not the Teams responder; do not pass a typed name as proof of identity.
-4. For corrections, send the reviewer to the page. Display 409 as an already
-   decided case, and reconcile pending 202 receipts (or older 503 acknowledgement
-   timeouts) by reading the case with the command ID; do not resend while pending.
-5. On `closed`, update the card with the final status. Deduplicate notification IDs.
-
-Validate the flow's connection identity and role assignments with two different
-reviewers before using two-person approval. The repository's unit tests do not
-prove a human Teams or browser experience.
+1. In the test tenant, create a flow with an HTTP request trigger. The activity
+   sends `POST` with JSON and an `Idempotency-Key` header. Use an HTTPS receiver
+   that accepts the authentication provided by the configured callback URL.
+   The activity does not acquire an OAuth token for Power Automate. Keep the
+   callback URL in Key Vault and out of flow screenshots and logs.
+2. Deduplicate on `notification_id`. On `opened`, use **Post card in a chat or
+   channel** for the test channel. Include the filename, due time, rule names
+   and an **Open review** URL button pointing to `links.page`. Keep the Teams
+   message ID keyed by `case_id` so a reminder or `closed` event can update the
+   same card. Use the enabled, Entra-authenticated review page to submit the
+   decision or a correction as the signed-in reviewer.
+3. For **Approve** and **Reject** inside the card, a decision endpoint needs a
+   delegated token for the responder and the review API's audience. Sending
+   the responder's name or object ID in a flow-owner HTTP request does not
+   delegate their identity. A Teams wait-for-response card accepts a single
+   response. Use separate cards for distinct required reviewers, or have each
+   reviewer open the case page. An inline card implementation must validate
+   the responder on the API before reporting that the decision succeeded.
+   [Teams connector actions](https://learn.microsoft.com/en-us/connectors/teams/)
+   and [Teams card SSO](https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/universal-actions-for-adaptive-cards/sso-adaptive-cards-universal-action).
+4. To verify end to end, upload a uniquely named flagged invoice. Confirm
+   `opened` appears in the flow history and the card appears in Teams. Leave
+   it open for a reminder, then decide from the card or its review link.
+   Check that the API recorded the actual user's object ID, the same case
+   completed, gold contains its case ID, and the closed card reflects the
+   recorded outcome. Retain the flow run IDs, card message ID, command ID and
+   matching case history. Identify whether the decision used the page link or
+   an inline action in the result.
 
 ## Duplicate delivery and replacement files
 
