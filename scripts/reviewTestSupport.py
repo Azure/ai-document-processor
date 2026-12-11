@@ -36,8 +36,19 @@ def save(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
-    temporary.replace(path)
+    with temporary.open('w', encoding='utf-8') as handle:
+        handle.write(json.dumps(data, indent=2) + '\n')
+        handle.flush()
+        os.fsync(handle.fileno())
+    # On Windows a reader can briefly prevent atomic replacement of either file.
+    for attempt in range(7):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError as error:
+            if getattr(error, 'winerror', None) not in (5, 32, 33) or attempt == 6:
+                raise
+            time.sleep(0.05 * 2**attempt)
 
 
 def bounded_wait(api, seconds=3):

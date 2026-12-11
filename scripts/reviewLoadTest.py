@@ -69,7 +69,6 @@ def run_locked(args):
             journal.upload(storage, index, name)
             if index % 25 == 0:
                 print(f'Uploaded {index}/{COUNT}', flush=True)
-            save(args.journal, report)
         attention = set(report.get('attention_case_ids', []))
         while 'case_ids' not in report:
             listed = time.monotonic()

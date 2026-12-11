@@ -116,7 +116,11 @@ class Journal:
             self.receipt('upload-readback', name=name, etag=properties.etag, sha256=observed_hash)
             if observed_hash != entry['sha256'] or (entry.get('etag') and entry['etag'] != properties.etag):
                 raise ValueError('Reserved blob bytes or ETag changed: ' + name)
-            entry.update(state='acknowledged', etag=properties.etag, case_id=case_id(name, properties.etag), utc=utc())
+            identifier = case_id(name, properties.etag)
+            if (entry['state'] == 'acknowledged' and entry.get('etag') == properties.etag
+                    and entry.get('case_id') == identifier):
+                return
+            entry.update(state='acknowledged', etag=properties.etag, case_id=identifier, utc=utc())
             self.save()
 
         if entry['state'] != 'prepared':
@@ -205,7 +209,11 @@ class Journal:
                 # Persist the wire ID before sending, including on a process crash.
                 entry = {'state': 'submitting', 'utc': utc(), 'requested_command_id': str(uuid.uuid4())}
                 self.report['approvals'][identifier] = entry
-                self.save()
+                try:
+                    self.save()
+                except OSError:
+                    del self.report['approvals'][identifier]
+                    raise
         if entry.get('http_status') in (202, 503) or entry['state'] == 'confirmed':
             return
         if entry.get('http_status') not in (None, 409):

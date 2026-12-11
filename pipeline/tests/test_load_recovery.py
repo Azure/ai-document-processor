@@ -335,3 +335,51 @@ def test_until_waiting_stops_before_approval(tmp_path, monkeypatch, final_state)
     saved = json.loads(args.journal.read_text())
     assert len(saved["case_ids"]) == 2 and saved["approvals"] == {}
     assert "approval_started_utc" not in saved and "gold_count" not in saved
+
+
+def test_acknowledged_upload_reads_original_without_rewriting_journal(journal, monkeypatch):
+    name, blob = journal.report['names'][0], Blob()
+    journal.upload(storage(blob), 1, name)
+    original = journal.path.read_bytes()
+    monkeypatch.setattr(journal, 'save', Mock(side_effect=AssertionError('unchanged upload was saved')))
+    journal.upload(storage(blob), 1, name)
+    assert journal.path.read_bytes() == original and blob.uploads == 1
+    receipts = [json.loads(path.read_text()) for path in journal.raw.glob('*.json')]
+    assert any(r['action'] == 'upload-readback' and r['etag'] == blob.etag for r in receipts)
+
+
+@pytest.mark.parametrize('persistent', [False, True])
+def test_windows_sharing_error_preserves_approval_intent(journal, waiting_case, monkeypatch, persistent):
+    replace = Path.replace
+    previous = journal.path.read_bytes()
+    attempts = 0
+
+    def temporarily_locked(path, target):
+        nonlocal attempts
+        attempts += 1
+        if persistent or attempts == 1:
+            assert target.read_bytes() == previous
+            error = PermissionError('sharing conflict')
+            error.winerror = 5
+            raise error
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, 'replace', temporarily_locked)
+    monkeypatch.setattr('reviewTestSupport.time.sleep', lambda seconds: None)
+    identifier = waiting_case['id']
+
+    def submit(method, path, body):
+        saved = json.loads(journal.path.read_text())['approvals'][identifier]
+        assert saved['requested_command_id'] == body['command_id']
+        return SimpleNamespace(status_code=202, text=json.dumps({'command_id': body['command_id']}))
+
+    client = SimpleNamespace(request=Mock(side_effect=submit))
+    if persistent:
+        with pytest.raises(PermissionError):
+            journal.approve(client, waiting_case)
+        client.request.assert_not_called()
+        assert journal.path.read_bytes() == previous and identifier not in journal.report['approvals']
+        monkeypatch.setattr(Path, 'replace', replace)
+    journal.approve(client, waiting_case)
+    assert attempts >= 2
+    client.request.assert_called_once()
