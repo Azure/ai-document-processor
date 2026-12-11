@@ -410,3 +410,15 @@ obsolete store-scoped assignment.
 `ALLOW_STORAGE_KEY_ACCESS` remains `false` by default and now reaches both the data
 and Functions host storage accounts. Set it explicitly only when key access is
 required; it does not change network access or enable anonymous blob access.
+
+## Uploading a pair from a private runner
+
+Read the live rules and upload both PDFs in one guest command. Verify the
+expected rules digest inside that command before the first conditional create.
+Starting a separate guest command only to check the rules puts both requests
+in the VM agent queue and consumes the caller's deadline before either upload.
+
+If the caller times out, keep the Azure command name and read its instance view.
+A successful guest receipt includes each blob name and source ETag. Match those
+to the workflow's case ID and read its status before submitting another upload.
+A clean invoice can complete without creating a review record.
