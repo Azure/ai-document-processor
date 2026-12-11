@@ -54,7 +54,7 @@ $headers = @{ 'x-functions-key' = $env:FUNCTION_KEY }
 Invoke-RestMethod -Method Get -Uri "$env:REVIEW_URL/reviews?status=awaiting_review&limit=50" -Headers $headers -TimeoutSec 30
 ```
 
-Follow `next_cursor` to obtain subsequent pages. Pages have no global sort order:
+Follow `next_cursor` to obtain subsequent pages. If a saved cursor returns HTTP 400, start a new listing without the cursor and match cases by ID. Pages have no global sort order:
 the [Cosmos Python SDK](https://learn.microsoft.com/python/api/overview/azure/cosmos-readme)
 supports resumable cross-partition tokens for streamable queries, not `ORDER BY`.
 A case can be read at

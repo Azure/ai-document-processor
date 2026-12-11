@@ -49,16 +49,22 @@ def list_records(status='awaiting_review', limit=50, cursor=None):
         if len(cursor) > 65536:
             raise ValueError('Cursor is too long')
         token = base64.urlsafe_b64decode(cursor.encode()).decode()
-    iterator = container().query_items(
+    query = container().query_items(
         # Python continuation tokens require a streamable cross-partition query.
         # ORDER BY does not support resumable tokens in this SDK.
         query='SELECT * FROM c WHERE c.status = @status',
         parameters=[{'name': '@status', 'value': status}], enable_cross_partition_query=True,
-        max_item_count=limit).by_page(continuation_token=token)
+        max_item_count=limit)
+    iterator = query.by_page(continuation_token=token)
     try:
         page = list(next(iterator))
     except StopIteration:
         page = []
-    following = iterator.continuation_token
+    except exceptions.CosmosHttpResponseError as error:
+        if cursor and error.status_code == 400 and 'invalid continuation token' in str(error).lower():
+            raise ValueError('Invalid cursor') from error
+        raise
+    # The query owns these headers. The iterator can see another request's item ETag.
+    following = query.get_response_headers().get('x-ms-continuation')
     return {'items': [public_record(item) for item in page],
             'next_cursor': base64.urlsafe_b64encode(following.encode()).decode() if following else None}

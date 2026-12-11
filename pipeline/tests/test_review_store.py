@@ -42,10 +42,13 @@ def test_conditional_write_reconciles_conflict(monkeypatch):
 def test_continuation_token_and_page_size_are_preserved(monkeypatch):
     calls = []
     class Pages:
-        continuation_token = 'next-token'
+        # The SDK's iterator can observe an unrelated write on the same client.
+        continuation_token = '"00000000-0000-0000-0000-000000000001"'
         def __next__(self):
             return iter([{'id': 'second-page', '_etag': 'private'}])
     class Query:
+        def get_response_headers(self):
+            return {'x-ms-continuation': 'next-token'}
         def by_page(self, continuation_token):
             assert continuation_token == 'current-token'
             return Pages()
@@ -60,3 +63,42 @@ def test_continuation_token_and_page_size_are_preserved(monkeypatch):
     assert calls[0]['max_item_count'] == 17
     assert 'ORDER BY' not in calls[0]['query']
     assert calls[0]['parameters'] == [{'name': '@status', 'value': 'awaiting_review'}]
+
+
+def test_terminal_query_page_does_not_publish_an_item_etag(monkeypatch):
+    class Pages:
+        continuation_token = '"00000000-0000-0000-0000-000000000001"'
+
+        def __next__(self):
+            return iter([{'id': 'last-case'}])
+
+    query = SimpleNamespace(by_page=lambda continuation_token: Pages(),
+                            get_response_headers=lambda: {'etag': 'item-etag'})
+    monkeypatch.setattr(store, 'container', lambda: SimpleNamespace(query_items=lambda **kwargs: query))
+    assert store.list_records()['next_cursor'] is None
+
+
+def test_empty_service_page_keeps_its_query_continuation(monkeypatch):
+    query = SimpleNamespace(by_page=lambda continuation_token: iter(()),
+                            get_response_headers=lambda: {'x-ms-continuation': 'another-page'})
+    monkeypatch.setattr(store, 'container', lambda: SimpleNamespace(query_items=lambda **kwargs: query))
+    result = store.list_records()
+    assert result['items'] == []
+    assert base64.urlsafe_b64decode(result['next_cursor']) == b'another-page'
+
+
+@pytest.mark.parametrize('status,message,error_type', [
+    (400, 'Invalid Continuation Token', ValueError),
+    (400, 'Invalid query syntax', exceptions.CosmosHttpResponseError),
+    (503, 'Unavailable', exceptions.CosmosHttpResponseError),
+])
+def test_previously_issued_rejected_cursor_is_a_client_error(monkeypatch, status, message, error_type):
+    class Pages:
+        def __next__(self):
+            raise exceptions.CosmosHttpResponseError(status_code=status, message=message)
+
+    query = SimpleNamespace(by_page=lambda continuation_token: Pages())
+    monkeypatch.setattr(store, 'container', lambda: SimpleNamespace(query_items=lambda **kwargs: query))
+    cursor = base64.urlsafe_b64encode(b'previously-issued-token').decode()
+    with pytest.raises(error_type):
+        store.list_records(cursor=cursor)
