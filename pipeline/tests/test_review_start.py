@@ -143,3 +143,14 @@ def test_evaluation_recovers_a_lost_start_receipt_without_another_execution():
     assert not storage.lock.locked()
     assert asyncio.run(start_case(client, item, storage)) == client.starts[0][0]
     assert len(client.starts) == 1
+
+def test_private_timer_idempotent_even_with_review_disabled():
+    storage, client = Storage(), Client()
+    source = {'container': 'bronze', 'name': 'bronze/file.pdf', 'review': {'enabled': False}}
+    first = asyncio.run(start_case(client, source, storage, deduplicate=True))
+    assert asyncio.run(start_case(client, source, storage, deduplicate=True)) == first
+    storage.etag = 'replacement'
+    second = asyncio.run(start_case(client, source, storage, deduplicate=True))
+    assert second != first
+    assert len(client.starts) == 2 and client.events == []
+    assert client.starts[-1][1]['review_version'] is None

@@ -4,9 +4,17 @@ Before running the Python tools, install the dependencies and configure the
 explicit environment described in [evaluation prerequisites](evaluation.md).
 Run the commands from the repository root.
 
-For network-isolated automatic uploads, use the supported Dedicated polling
-configuration in [private networking](privateNetworking.md). Public deployments
-retain the Event Grid default.
+Choose the hosting plan and input route before provisioning.
+
+| Hosting | Network | `FUNCTION_APP_HOST_PLAN` | `BLOB_TRIGGER_SOURCE` |
+| --- | --- | --- | --- |
+| Dedicated | Public | `Dedicated` | `EventGrid` |
+| Flex | Public | `FlexConsumption` | `EventGrid` |
+| Dedicated | Private | `Dedicated` | `LogsAndContainerScan` |
+| Flex | Private | `FlexConsumption` | `PrivateTimerScan` |
+
+For private networking, set `AZURE_NETWORK_ISOLATION=true` and run data-plane
+commands from the VNet. Follow the [private installation guide](privateNetworking.md).
 
 With `HUMAN_REVIEW_ENABLED=false` (the default), documents follow the existing
 extraction path and produce only silver output. When enabled, each new instance

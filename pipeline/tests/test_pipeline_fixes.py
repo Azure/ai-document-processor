@@ -401,3 +401,14 @@ def test_configuration_connection_fallback_loads_without_logging_value(monkeypat
     assert calls[0]['connection_string'] == fake
     assert 'endpoint' not in calls[0]
     assert fake not in caplog.text
+
+@pytest.mark.parametrize('runtime', [{'AZURE_NETWORK_ISOLATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'FlexConsumption',
+                                      'BLOB_TRIGGER_SOURCE': 'PrivateTimerScan', 'AZURE_FUNCTIONS_ENVIRONMENT': 'Development'}],
+                         indirect=True)
+def test_private_flex_indexes_one_timer_and_no_blob_listener(runtime):
+    import json
+    bindings = [(f.get_function_name(), b) for f in runtime.modules['function_app'].app.get_functions()
+                for b in json.loads(f.get_function_json())['bindings']]
+    triggers = [b for name, b in bindings if name == 'scan_private_bronze' and b['type'] == 'timerTrigger']
+    assert len(triggers) == 1 and triggers[0]['schedule'] == '0 * * * * *' and triggers[0]['useMonitor']
+    assert not any(b['type'] == 'blobTrigger' for _, b in bindings)

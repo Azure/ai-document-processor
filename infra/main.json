@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "17305566264717878440"
+      "templateHash": "17722505669082154084"
     }
   },
   "definitions": {
@@ -375,10 +375,11 @@
       "defaultValue": "EventGrid",
       "allowedValues": [
         "EventGrid",
-        "LogsAndContainerScan"
+        "LogsAndContainerScan",
+        "PrivateTimerScan"
       ],
       "metadata": {
-        "description": "EventGrid is the default. Private automatic ingestion requires Dedicated and LogsAndContainerScan."
+        "description": "EventGrid is the default. Private ingestion uses LogsAndContainerScan on Dedicated or PrivateTimerScan on Flex."
       }
     },
     "hostingPlanNameOverride": {

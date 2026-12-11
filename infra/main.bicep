@@ -174,8 +174,8 @@ param userPrincipalType string = principalType
 @allowed(['Dedicated', 'FlexConsumption'])
 param functionAppHostPlan string
 
-@description('EventGrid is the default. Private automatic ingestion requires Dedicated and LogsAndContainerScan.')
-@allowed(['EventGrid', 'LogsAndContainerScan'])
+@description('EventGrid is the default. Private ingestion uses LogsAndContainerScan on Dedicated or PrivateTimerScan on Flex.')
+@allowed(['EventGrid', 'LogsAndContainerScan', 'PrivateTimerScan'])
 param blobTriggerSource string = 'EventGrid'
 @description('Optional separate hosting plan name. Empty preserves the existing generated name.')
 param hostingPlanNameOverride string = ''

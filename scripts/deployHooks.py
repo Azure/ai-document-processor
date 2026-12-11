@@ -164,7 +164,7 @@ def deploy(command, values, evaluate=None):
     targets = [(item, subscription_target(item, values)) for item in subscriptions]
     existing = next((item for item, _ in targets if item['name'].lower() == name.lower()), None)
     pipeline = [(item, target) for item, target in targets if target != 'other' or item['name'].lower() == name.lower()]
-    if source == 'LogsAndContainerScan':
+    if source in ('LogsAndContainerScan', 'PrivateTimerScan'):
         if pipeline:
             raise RuntimeError('Polling must be the sole pipeline bronze listener; reconcile competing Event Grid subscriptions before switching')
         print('Polling blob trigger selected; no Event Grid webhook is created; continuing to evaluation', flush=True)

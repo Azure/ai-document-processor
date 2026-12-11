@@ -106,9 +106,9 @@ Starting the function app locally helps you quickly troubleshoot issues and add 
 
 ## Network Isolated Deployment (ZTA)
 Before provisioning, follow the [private deployment setup](docs/privateNetworking.md)
-to select Dedicated hosting with polling and, if creating the jump VM, pin
+to select the private ingestion mode for Dedicated or Flex hosting. If creating a jump VM, pin
 `VM_SOURCE_REPOSITORY` and `VM_SOURCE_COMMIT` to your published fork and current
-40-character commit. Fully private Flex Event Grid ingestion is not supported.
+40-character commit.
 Public deployments retain the Event Grid default.
 
 - Follow the guide's existing-private-runner flow or its new-VM ARM-first flow; the initial external runner cannot execute private data-plane hooks

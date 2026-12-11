@@ -72,24 +72,33 @@ async def _handle_blob_trigger(
     logging.info(f"Started orchestration {instance_id} for blob {blob.name}")
 
 
-# Production: EventGrid by default; Dedicated private deployments can select polling.
-@app.function_name(name="start_orchestrator_on_blob")
-@app.blob_trigger(
-    arg_name="blob",
-    path="bronze/{name}",
-    connection="DataStorage",
-    source=BLOB_TRIGGER_SOURCE,
-)
-@app.durable_client_input(client_name="client")
-async def start_orchestrator_blob(
-    blob: func.InputStream,
-    client: df.DurableOrchestrationClient,
-):
-    await _handle_blob_trigger(blob, client)
+# A private Flex app uses the platform timer to discover bronze blobs inside its VNet.
+if BLOB_TRIGGER_SOURCE == 'PrivateTimerScan':
+    from pipelineUtils.private_scan import scan_bronze
+
+    @app.function_name(name="scan_private_bronze")
+    @app.timer_trigger(schedule="0 * * * * *", arg_name="timer", use_monitor=True)
+    @app.durable_client_input(client_name="client")
+    async def scan_private_bronze(timer: func.TimerRequest, client: df.DurableOrchestrationClient):
+        await scan_bronze(client, blob_service_client, snapshot_input)
+else:
+    @app.function_name(name="start_orchestrator_on_blob")
+    @app.blob_trigger(
+        arg_name="blob",
+        path="bronze/{name}",
+        connection="DataStorage",
+        source=BLOB_TRIGGER_SOURCE,
+    )
+    @app.durable_client_input(client_name="client")
+    async def start_orchestrator_blob(
+        blob: func.InputStream,
+        client: df.DurableOrchestrationClient,
+    ):
+        await _handle_blob_trigger(blob, client)
 
 
 # Local development: Polling-based blob trigger (only registered in Development environment)
-if os.getenv("AZURE_FUNCTIONS_ENVIRONMENT") == "Development" and BLOB_TRIGGER_SOURCE != 'LogsAndContainerScan':
+if os.getenv("AZURE_FUNCTIONS_ENVIRONMENT") == "Development" and BLOB_TRIGGER_SOURCE == 'EventGrid':
     @app.function_name(name="start_orchestrator_on_blob_local")
     @app.blob_trigger(
         arg_name="blob",

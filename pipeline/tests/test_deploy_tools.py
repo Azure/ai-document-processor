@@ -426,3 +426,8 @@ def test_export_writes_only_person_approved_pairs_and_reports_changed_sources(tm
     assert not (tmp_path / 'two.expected.json').exists()
     assert not (tmp_path / 'three.pdf').exists()
     assert json.loads((tmp_path / 'export-report.json').read_text())['failed'][0]['case_id'] == 'three'
+
+def test_flex_private_timer_deploy_stamps_and_evaluates_without_eventgrid():
+    command = HookCommands(plan='FlexConsumption', source='PrivateTimerScan', isolated=True, existing=False)
+    assert deploy(command, VALUES, lambda _: 7) == 7
+    assert not any('put' in words or 'keys' in words for words, _ in command.calls)

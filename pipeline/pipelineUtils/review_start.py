@@ -11,10 +11,10 @@ def digest(*parts):
     return hashlib.sha256(json.dumps(parts, separators=(',', ':')).encode()).hexdigest()
 
 
-async def start_case(client, blob, storage):
+async def start_case(client, blob, storage, *, deduplicate=False):
     review = blob.get('review', {})
     evaluation = review.get('evaluation', False)
-    if not review.get('enabled') and not evaluation:
+    if not review.get('enabled') and not evaluation and not deduplicate:
         return await client.start_new('process_blob', client_input=blob)
     container = blob['container']
     name = blob['name'].removeprefix(container + '/')
@@ -60,7 +60,7 @@ async def start_case(client, blob, storage):
         current = await asyncio.wait_for(client.get_status(identifier), timeout=20)
         if not current:
             older = previous.get('case_id')
-            if older and blob['review'].get('rules', {}).get('on_new_version', 'supersede') == 'supersede':
+            if older and review.get('enabled') and review.get('rules', {}).get('on_new_version', 'supersede') == 'supersede':
                 await asyncio.to_thread(lease.renew)
                 state = await asyncio.wait_for(client.get_status(older), timeout=20)
                 if state and getattr(state.runtime_status, 'name', '') in OPEN:
@@ -70,7 +70,7 @@ async def start_case(client, blob, storage):
             await asyncio.to_thread(lease.renew)
             await asyncio.wait_for(client.start_new('process_blob', instance_id=identifier,
                                    client_input={**blob, 'source_etag': etag,
-                                                 'review_version': identifier if previous.get('case_id') else None}), timeout=20)
+                                                 'review_version': identifier if review.get('enabled') and previous.get('case_id') else None}), timeout=20)
         await asyncio.to_thread(lease.renew)
         await asyncio.to_thread(index.upload_blob, json.dumps({'case_id': identifier, 'source_etag': etag}),
                                 overwrite=True, lease=lease)
