@@ -10,7 +10,7 @@ import time
 import uuid
 
 import yaml
-from evalGolden import live_build, make_credential, save_report, score_documents
+from evalGolden import delete_eval_input, live_build, make_credential, save_report, score_documents
 
 
 def output_candidates(run_id, name):
@@ -144,11 +144,23 @@ def run_eval(args):
                 for container, scope, pattern in cleanup_patterns(run_id):
                     try:
                         before = command('list', '-c', container, '--prefix', scope, '--query', '[].name')
-                        command('delete-batch', '-s', container, '--pattern', pattern)
+                        try:
+                            command('delete-batch', '-s', container, '--pattern', pattern)
+                        except RuntimeError as error:
+                            if container != 'bronze' or 'LeaseIdMissing' not in str(error):
+                                raise
                         after = command('list', '-c', container, '--prefix', scope, '--query', '[].name')
+                        if container == 'bronze' and after:
+                            owned = {entry['blob'] for entry in report['inputs']}
+                            for name in after:
+                                if name in owned:
+                                    delete_eval_input(lambda: command('delete', '-c', container, '-n', name))
+                            after = command('list', '-c', container, '--prefix', scope, '--query', '[].name')
                         report['cleanup'].append({'container': container, 'prefix': scope, 'before': before, 'after': after})
                     except Exception as error:
                         report['cleanup'].append({'container': container, 'prefix': scope, 'error': str(error)})
+                if report['exit_code'] == 0 and any(item.get('error') or item.get('after') for item in report['cleanup']):
+                    report.update(status='error', exit_code=2, error='Evaluation cleanup failed')
             report['finished_utc'] = dt.datetime.now(dt.timezone.utc).isoformat()
             save_report(args.report, report)
     return report['exit_code']

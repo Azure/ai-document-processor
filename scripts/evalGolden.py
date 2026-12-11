@@ -57,6 +57,22 @@ def save_report(path, report):
     temporary.replace(path)
 
 
+def delete_eval_input(delete):
+    # A duplicate trigger may briefly lease this exact run-owned Bronze input.
+    # Wait for release or expiry. Authorization and unrelated errors are immediate.
+    deadline = time.monotonic() + 65
+    while True:
+        try:
+            return delete()
+        except Exception as error:
+            code = getattr(error, 'error_code', None)
+            if code != 'LeaseIdMissing' and not (isinstance(error, RuntimeError) and 'LeaseIdMissing' in str(error)):
+                raise
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(1)
+
+
 def run_eval(args):
     # An explicit tenant and CLI credential prevent a local corporate credential fallback.
     from azure.core.exceptions import ResourceNotFoundError
@@ -169,14 +185,23 @@ def run_eval(args):
         cleanup.extend(('silver', path) for paths in candidates.values() for path in paths)
         for container, path in sorted(set(cleanup)):
             try:
-                storage.get_blob_client(container, path).delete_blob()
+                delete = storage.get_blob_client(container, path).delete_blob
+                if container == 'bronze':
+                    delete_eval_input(delete)
+                else:
+                    delete()
                 report['cleanup'].append({'container': container, 'path': path, 'deleted': True})
             except ResourceNotFoundError:
                 pass
             except Exception as error:
                 report['cleanup'].append({'container': container, 'path': path, 'error': type(error).__name__})
+        cleanup_failed = any('error' in entry for entry in report['cleanup'])
+        if cleanup_failed and report.get('exit_code') == 0:
+            report.update(status='error', exit_code=2, error='Evaluation cleanup failed')
         report['finished_utc'] = dt.datetime.now(dt.timezone.utc).isoformat()
         save_report(args.report, report)
+        if cleanup_failed and report.get('error') == 'Evaluation cleanup failed':
+            raise RuntimeError(report['error'])
 
 
 def parser():

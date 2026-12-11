@@ -7,6 +7,43 @@ import pytest
 import evalGolden
 
 
+@pytest.mark.parametrize('transport', ['sdk', 'cli'])
+def test_eval_input_cleanup_retries_a_leased_blob_and_propagates_access_denial(monkeypatch, transport):
+    from azure.core.exceptions import HttpResponseError
+
+    def storage_error(code):
+        if transport == 'cli':
+            return RuntimeError('ErrorCode: ' + code)
+        error = HttpResponseError('Storage rejected the delete')
+        error.error_code = code
+        return error
+
+    sleeps = []
+    monkeypatch.setattr(evalGolden.time, 'sleep', sleeps.append)
+    attempts = iter([storage_error('LeaseIdMissing'), None, storage_error('AuthorizationFailure')])
+
+    def delete():
+        error = next(attempts)
+        if error:
+            raise error
+
+    evalGolden.delete_eval_input(delete)
+    with pytest.raises((HttpResponseError, RuntimeError)):
+        evalGolden.delete_eval_input(delete)
+    assert sleeps == [1]
+
+
+def test_eval_input_cleanup_has_a_deadline(monkeypatch):
+    times = iter([100, 166])
+    monkeypatch.setattr(evalGolden.time, 'monotonic', lambda: next(times))
+
+    def leased():
+        raise RuntimeError('ErrorCode: LeaseIdMissing')
+
+    with pytest.raises(RuntimeError, match='LeaseIdMissing'):
+        evalGolden.delete_eval_input(leased)
+
+
 @pytest.mark.parametrize('tool', ['eval', 'review'])
 def test_pinned_sdk_binds_cli_subscription_without_unsupported_managed_identity_tenant(monkeypatch, tool):
     import azure.identity._credentials.azure_cli as cli

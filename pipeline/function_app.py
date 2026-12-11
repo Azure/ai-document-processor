@@ -3,6 +3,7 @@ import logging
 
 import azure.functions as func
 import azure.durable_functions as df
+from azure.core.exceptions import ResourceNotFoundError
 from azure.durable_functions import RetryOptions
 
 
@@ -59,7 +60,15 @@ async def _handle_blob_trigger(
     )
     logging.info(f"Blob Metadata: {blob_metadata}")
     logging.info(f"Blob Metadata JSON: {blob_metadata.to_dict()}")
-    instance_id = await start_case(client, snapshot_input(blob_metadata.to_dict()), blob_service_client)
+    captured = snapshot_input(blob_metadata.to_dict())
+    try:
+        instance_id = await start_case(client, captured, blob_service_client)
+    except ResourceNotFoundError as error:
+        # A duplicate notification can arrive after the scorer removes its input.
+        if not captured['review']['evaluation'] or getattr(error, 'error_code', None) != 'BlobNotFound':
+            raise
+        logging.info("Evaluation input already removed: %s", blob.name)
+        return
     logging.info(f"Started orchestration {instance_id} for blob {blob.name}")
 
 

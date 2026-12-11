@@ -1,7 +1,8 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from azure.core.exceptions import ResourceExistsError
+from threading import Lock
+from azure.core.exceptions import HttpResponseError, ResourceExistsError
 from pipelineUtils.review_start import start_case
 
 
@@ -85,3 +86,60 @@ def test_keep_both_and_review_off_preserve_their_contracts():
     asyncio.run(start_case(client, blob('keep_both'), storage))
     assert client.events == []
     assert asyncio.run(start_case(client, {'review': {'enabled': False}}, None)) == 'random-id'
+
+
+class EvaluationInput:
+    def __init__(self):
+        self.lock = Lock()
+        self.etag = 'eval-input-v1'
+
+    def get_blob_client(self, container, name):
+        assert container == 'bronze' and name == '_eval/run/invoice.pdf'
+        return self
+
+    def get_blob_properties(self):
+        return SimpleNamespace(etag=self.etag)
+
+    def acquire_lease(self, lease_duration):
+        assert lease_duration == 60
+        if not self.lock.acquire(blocking=False):
+            error = HttpResponseError('Already leased')
+            error.status_code = 409
+            raise error
+        return SimpleNamespace(renew=lambda: None, release=self.lock.release)
+
+
+def test_evaluation_deduplicates_concurrent_and_late_delivery_for_each_version():
+    class SlowClient(Client):
+        async def start_new(self, *args, **kwargs):
+            await asyncio.sleep(.03)
+            return await super().start_new(*args, **kwargs)
+
+    storage, client = EvaluationInput(), SlowClient()
+    item = {'name': 'bronze/_eval/run/invoice.pdf', 'container': 'bronze',
+            'review': {'evaluation': True, 'enabled': False}}
+
+    async def deliver():
+        return await asyncio.gather(start_case(client, item, storage), start_case(client, item, storage))
+
+    first, duplicate = asyncio.run(deliver())
+    assert first == duplicate and client.starts == [(first, item)]
+    client.instances[first].runtime_status.name = 'Completed'
+    assert asyncio.run(start_case(client, item, storage)) == first
+    assert len(client.starts) == 1 and not storage.lock.locked()
+    storage.etag = 'eval-input-v2'
+    replacement = asyncio.run(start_case(client, item, storage))
+    assert replacement != first and len(client.starts) == 2
+
+
+def test_evaluation_recovers_a_lost_start_receipt_without_another_execution():
+    import pytest
+    storage, client = EvaluationInput(), Client()
+    item = {'name': '_eval/run/invoice.pdf', 'container': 'bronze',
+            'review': {'evaluation': True, 'enabled': False}}
+    client.lose_ack = True
+    with pytest.raises(TimeoutError):
+        asyncio.run(start_case(client, item, storage))
+    assert not storage.lock.locked()
+    assert asyncio.run(start_case(client, item, storage)) == client.starts[0][0]
+    assert len(client.starts) == 1

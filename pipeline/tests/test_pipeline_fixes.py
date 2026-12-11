@@ -113,6 +113,31 @@ def test_indexing_refuses_private_flex_before_registering_a_broken_trigger(runti
         importlib.reload(runtime.modules['function_app'])
 
 
+@pytest.mark.parametrize('name,code,ignored', [
+    ('bronze/_eval/run/sample.pdf', 'BlobNotFound', True),
+    ('bronze/_eval/run/sample.pdf', 'ContainerNotFound', False),
+    ('bronze/invoice.pdf', 'BlobNotFound', False),
+])
+def test_late_native_delivery_ignores_only_removed_eval_inputs(runtime, monkeypatch, name, code, ignored):
+    import asyncio
+    from azure.core.exceptions import ResourceNotFoundError
+
+    module = runtime.modules['function_app']
+
+    async def missing(*args):
+        error = ResourceNotFoundError('Missing')
+        error.error_code = code
+        raise error
+
+    monkeypatch.setattr(module, 'start_case', missing)
+    blob = SimpleNamespace(name=name, length=12, uri='https://synthetic.invalid/' + name)
+    if ignored:
+        asyncio.run(module._handle_blob_trigger(blob, 'client'))
+    else:
+        with pytest.raises(ResourceNotFoundError):
+            asyncio.run(module._handle_blob_trigger(blob, 'client'))
+
+
 
 def test_cosmos_prompt_setting_is_actionable(runtime):
     with pytest.raises(ValueError, match='PROMPT_FILE=COSMOS is unsupported'):
