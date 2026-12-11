@@ -163,7 +163,15 @@ that obtains the user's token. The review role assignments below still apply
 to the signed identity. Leaving the setting empty keeps the existing deployment
 default. [Microsoft's App Service authorization policy reference](https://learn.microsoft.com/azure/app-service/configure-authentication-provider-aad#use-a-built-in-authorization-policy)
 
-Assign app roles in Entra to users, groups or application service principals:
+Before the first browser sign-in, assign the reviewer's role in the directory
+that hosts the review app. In the Microsoft Entra admin center, open
+**Enterprise applications** and select the review application by its application
+(client) ID. Under **Users and groups**, choose **Add user/group**, select the
+reviewer and the **Review.Approver** role, then select **Assign**. Assign
+**Review.Operator** to anyone responsible for retry or cancel. If the reviewer
+was already signed in, start a new sign-in session so the token contains the
+new assignment. Verify that the approver can open the enabled review page and
+that a signed-in test user with no review role receives HTTP 403.
 
 | Operation | Required role |
 | --- | --- |

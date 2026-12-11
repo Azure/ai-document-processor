@@ -252,6 +252,30 @@ def test_review_off_text_path_retains_baseline_sequence(runtime):
     assert context.calls[-1][1]['final_output_container'] == 'silver'
 
 
+def test_document_extraction_failure_waits_for_operator_in_process_blob(runtime):
+    from test_review_flow import Context as ReviewContext
+
+    context = ReviewContext()
+    context.get_input = lambda: {'name': 'invoice.pdf', 'container': 'bronze',
+                                 'review': {'enabled': True}}
+    flow = runtime.modules['function_app'].process_blob.build().get_user_function()(context)
+    race = next(flow)
+    cancel, extraction = race.children
+    assert extraction.name == 'runDocIntel'
+    extraction.complete(RuntimeError('Document extraction failed after retries'))
+
+    write = flow.send(extraction)
+    assert write.name == 'updateReview'
+    assert write.payload['status'] == 'needs_attention'
+    assert write.payload['failed_step'] == 'runDocIntel'
+    assert write.payload['history'][-1]['event'] == 'step_failed'
+    wait = flow.send({'id': context.instance_id})
+    assert cancel in wait.children
+    assert context.events['ReviewRetry'][0] in wait.children
+    assert [task.name for task in context.calls] == ['runDocIntel', 'updateReview']
+    flow.close()
+
+
 def test_multimodal_calls_model_once(runtime):
     context = Context({'multi_modal': True})
     flow = runtime.modules['function_app'].process_blob.build().get_user_function()(context)
