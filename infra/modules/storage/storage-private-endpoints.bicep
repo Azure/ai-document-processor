@@ -60,6 +60,8 @@ module storageblobpe '../network/private-endpoint.bicep' = {
 
 module storagetablepe '../network/private-endpoint.bicep' = {
   name: '${name}-storage-table-pe'
+  // Storage requires exclusive account access while approving each connection.
+  dependsOn: [storageblobpe]
   params: {
     location: location
     name: '${name}${abbrs.storage.storageAccount}${abbrs.security.privateEndpoint}table'
@@ -73,6 +75,7 @@ module storagetablepe '../network/private-endpoint.bicep' = {
 
 module storagequeuepe '../network/private-endpoint.bicep' = {
   name: '${name}-storage-queue-pe'
+  dependsOn: [storagetablepe]
   params: {
     location: location
     name: '${name}${abbrs.storage.storageAccount}${abbrs.security.privateEndpoint}queue'
@@ -86,6 +89,7 @@ module storagequeuepe '../network/private-endpoint.bicep' = {
 
 module storagefilepe '../network/private-endpoint.bicep' = {
   name: '${name}-storage-file-pe'
+  dependsOn: [storagequeuepe]
   params: {
     location: location
     name: '${name}${abbrs.storage.storageAccount}${abbrs.security.privateEndpoint}file'

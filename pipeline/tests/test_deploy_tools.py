@@ -104,6 +104,20 @@ def test_azd_parameter_names_are_declared_in_the_template():
     assert supplied <= declared, 'Undeclared ARM parameters: ' + str(sorted(supplied - declared))
 
 
+@pytest.mark.parametrize('module,account', [('storagePe', 'storage'), ('procStoragePe', 'procFuncStorage')])
+def test_private_endpoint_writes_on_each_storage_account_are_serial(module, account):
+    compiled = Path(__file__).resolve().parents[2] / 'infra/main.json'
+    outer = json.loads(compiled.read_bytes())['resources'][module]
+    assert {account, 'blobDnsZone', 'tableDnsZone', 'queueDnsZone', 'fileDnsZone'} <= set(outer['dependsOn'])
+    endpoints = {entry['properties']['parameters']['groupIds']['value'][0]: entry
+                 for entry in outer['properties']['template']['resources']}
+    assert set(endpoints) == {'blob', 'table', 'queue', 'file'}
+    for before, after in [('blob', 'table'), ('table', 'queue'), ('queue', 'file')]:
+        name_expression = endpoints[before]['name'][1:-1]
+        dependency = f"[resourceId('Microsoft.Resources/deployments', {name_expression})]"
+        assert dependency in endpoints[after]['dependsOn']
+
+
 @pytest.mark.parametrize('exit_code', [0, 1, 2])
 @pytest.mark.parametrize('existing', [True, False])
 def test_each_deploy_runs_eval_and_preserves_its_exit_status(existing, exit_code):

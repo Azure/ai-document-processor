@@ -964,6 +964,7 @@ module procStoragePe './modules/storage/storage-private-endpoints.bicep' = if (_
   dependsOn: [
     vnet
     procFuncStorage
+    blobDnsZone
     queueDnsZone
     tableDnsZone
     fileDnsZone

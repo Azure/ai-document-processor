@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "17722505669082154084"
+      "templateHash": "560106671441434999"
     }
   },
   "definitions": {
@@ -9827,7 +9827,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "6990297232402201867"
+              "templateHash": "8523407536601343191"
             }
           },
           "parameters": {
@@ -10723,7 +10723,10 @@
                     }
                   }
                 }
-              }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', format('{0}-storage-blob-pe', parameters('name')))]"
+              ]
             },
             {
               "type": "Microsoft.Resources/deployments",
@@ -10854,7 +10857,10 @@
                     }
                   }
                 }
-              }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', format('{0}-storage-table-pe', parameters('name')))]"
+              ]
             },
             {
               "type": "Microsoft.Resources/deployments",
@@ -10985,7 +10991,10 @@
                     }
                   }
                 }
-              }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', format('{0}-storage-queue-pe', parameters('name')))]"
+              ]
             }
           ]
         }
@@ -11519,7 +11528,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "6990297232402201867"
+              "templateHash": "8523407536601343191"
             }
           },
           "parameters": {
@@ -12415,7 +12424,10 @@
                     }
                   }
                 }
-              }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', format('{0}-storage-blob-pe', parameters('name')))]"
+              ]
             },
             {
               "type": "Microsoft.Resources/deployments",
@@ -12546,7 +12558,10 @@
                     }
                   }
                 }
-              }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', format('{0}-storage-table-pe', parameters('name')))]"
+              ]
             },
             {
               "type": "Microsoft.Resources/deployments",
@@ -12677,12 +12692,16 @@
                     }
                   }
                 }
-              }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', format('{0}-storage-queue-pe', parameters('name')))]"
+              ]
             }
           ]
         }
       },
       "dependsOn": [
+        "blobDnsZone",
         "fileDnsZone",
         "procFuncStorage",
         "queueDnsZone",
