@@ -127,8 +127,26 @@ def command_body(req, action, identifier, identity=None):
     elif action == 'cancel':
         result['reason'] = str(body.get('reason', 'operator_cancelled'))[:1000]
     canonical = json.dumps([identifier, action, result], sort_keys=True, separators=(',', ':'), allow_nan=False)
-    result['command_id'] = hashlib.sha256(canonical.encode()).hexdigest()
+    fingerprint = hashlib.sha256(canonical.encode()).hexdigest()
+    if 'command_id' in body:
+        command_id = body['command_id']
+        if action != 'decision' or not isinstance(command_id, str) or not re.fullmatch(
+                r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', command_id):
+            raise ValueError('Only decisions accept a command_id, a lowercase UUIDv4')
+        result.update(command_id=command_id, command_fingerprint=fingerprint)
+    else:
+        result['command_id'] = fingerprint
     return result
+
+
+def recorded_receipt(identifier, record, payload):
+    for event in (record or {}).get('history', []):
+        if event.get('command_id') == payload['command_id']:
+            if event.get('command_fingerprint') != payload.get('command_fingerprint'):
+                return response({'error': 'Command ID already used for another decision'}, 409)
+            return response({'id': identifier, 'command_id': payload['command_id'], 'status': record['status'],
+                             'accepted': True, 'confirmation': 'recorded'}, 202)
+    return None
 
 
 @bp.function_name(name='reviewCommand')
@@ -154,6 +172,10 @@ async def command(req: func.HttpRequest, client):
             authorize_rules(identity, record)
         except AuthorizationError as error:
             return response({'error': str(error)}, error.status)
+        if 'command_fingerprint' in payload:
+            receipt = recorded_receipt(identifier, record, payload)
+            if receipt is not None:
+                return receipt
         if record['status'] != 'awaiting_review' or any(x['actor'] == payload['actor'] for x in record.get('approvals', [])):
             return response({'status': record['status'], 'error': 'This decision is no longer available'}, 409)
         if any(x.get('reason') == 'invalid_json' for x in record.get('reasons', [])) and payload['decision'] == 'approve' and 'corrected_output' not in payload:
@@ -161,7 +183,8 @@ async def command(req: func.HttpRequest, client):
     elif action == 'retry':
         if not record or record['status'] != 'needs_attention':
             return response({'status': record['status'] if record else 'not_found'}, 409)
-    payload['command_id'] = hashlib.sha256((payload['command_id'] + ':' + str(record.get('revision', 0) if record else 0)).encode()).hexdigest()
+    if 'command_fingerprint' not in payload:
+        payload['command_id'] = hashlib.sha256((payload['command_id'] + ':' + str(record.get('revision', 0) if record else 0)).encode()).hexdigest()
     state = await client.get_status(identifier, show_input=action == 'cancel' and not record)
     runtime = getattr(getattr(state, 'runtime_status', None), 'name', '').lower()
     if not state or runtime not in ('running', 'pending', 'suspended'):
@@ -189,9 +212,9 @@ async def command(req: func.HttpRequest, client):
         except Exception:
             logging.warning('Command confirmation read failed for case %s (command %s)', identifier, payload['command_id'])
             return response(pending, 202)
-        if record and any(x.get('command_id') == payload['command_id'] for x in record.get('history', [])):
-            return response({'id': identifier, 'command_id': payload['command_id'], 'status': record['status'],
-                             'accepted': True, 'confirmation': 'recorded'}, 202)
+        receipt = recorded_receipt(identifier, record, payload)
+        if receipt is not None:
+            return receipt
         await asyncio.sleep(min(.2, max(0, deadline - asyncio.get_running_loop().time())))
     return response(pending, 202)
 

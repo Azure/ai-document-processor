@@ -127,6 +127,7 @@ def run_locked(args):
             if len(completed) == COUNT and all(item['status'] == 'completed' for item in completed):
                 break
             bounded_wait(api, 10)
+        report['decisions_recorded'] = journal.recorded_decisions(completed)
         blobs = list(storage.get_container_client('gold').list_blobs(name_starts_with=prefix, include=['metadata']))
         released = [blob.metadata.get('case_id') for blob in blobs]
         if len(blobs) != COUNT or set(released) != set(report['case_ids']) or len(set(released)) != COUNT:

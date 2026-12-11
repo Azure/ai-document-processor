@@ -203,6 +203,20 @@ def test_two_people_required_and_duplicate_actor_does_not_count():
     assert sum(item.get('command_id') == 'oneapprove' for item in context.records[-1]['history']) == 1
 
 
+def test_replayed_decision_cannot_approve_a_correction_after_its_vote_was_cleared():
+    first = decision('one', command_id='first', command_fingerprint='fingerprint-one')
+    correction = decision('two', corrected_output={'total': 3}, command_id='correction',
+                          command_fingerprint='fingerprint-two')
+    third = decision('three', command_id='third', command_fingerprint='fingerprint-three')
+    context = Context()
+    assert drive(context, [first, correction, first, third],
+                 {'approvals_required': 2, 'timeout_hours': 1}) == 'completed'
+    record = context.records[-1]
+    assert [vote['actor'] for vote in record['approvals']] == ['two', 'three']
+    assert [event['command_id'] for event in record['history'] if event['event'] == 'approved'] == [
+        'first', 'correction', 'third']
+
+
 def test_second_person_correction_requires_approval_of_new_revision():
     context = Context()
     assert drive(context, [decision(), decision('two', corrected_output={'total': 3}), decision()],

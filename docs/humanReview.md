@@ -70,6 +70,13 @@ $body = @{ decision = 'approve'; actor = 'demo-reviewer'; comment = 'Checked aga
 Invoke-RestMethod -Method Post -Uri "$env:REVIEW_URL/reviews/$env:CASE_ID/decision" -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 30
 ```
 
+Clients that recover from a lost response can persist a lowercase UUIDv4 and
+send it as `command_id` in the decision body. Reuse it with the same case,
+actor and decision body. A recorded replay returns its original command ID and
+sends no new event. Reusing the ID with a different actor or decision returns
+HTTP 409 once the first decision is recorded. Concurrent copies can reach the
+workflow, which counts the command once. A new decision uses a new ID.
+
 Use `decision=reject` to reject. Include `corrected_output` for corrections; invalid
 model JSON requires a valid corrected object or list before approval. After Durable
 accepts the event submission, HTTP 202 includes `accepted: true`, `command_id`, and
@@ -376,7 +383,7 @@ python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --
 
 Continuation checks the original bytes and ETags, and never overwrites an input.
 An uncertain upload is read back before conditional creation of the same bytes.
-Each load approval keeps the same reference in its journal and review comment.
+Each load approval writes its UUID to the journal before sending it as the API command ID.
 After a transport timeout, the tool reads the original case. A matching recorded
 approval finishes that command. If the same source ETag is still waiting for one
 approval and has no votes, it can repeat the identical decision once. A late
@@ -385,7 +392,7 @@ timeout leaves the journal available for an explicit resume. Older journals
 reuse their original payload. Accepted or pending responses are never resent.
 Pending-confirmation 202 responses, legacy HTTP 503 responses and unknown HTTP
 outcomes are counted separately. A 202 alone is not completion; final case status
-and gold metadata still have to reconcile. Timings
+and gold metadata still have to reconcile. The report includes `decisions_recorded` after confirming one distinct, matching approval in the history and votes of each completed case. Timings
 include time between segments. The tool leaves synthetic artifacts for inspection
 and does not purge unrelated data or reduce the 3,000-document count.
 

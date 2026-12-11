@@ -55,7 +55,7 @@ def save(context, ctl, status, event, command=None, **fields):
         record.update(ttl=retention, expires=(context.current_utc_datetime + timedelta(seconds=retention)).isoformat())
     record['revision'] += 1
     entry = {'event': event, 'utc': record['updated']}
-    for key in ('actor', 'command_id', 'comment'):
+    for key in ('actor', 'command_id', 'command_fingerprint', 'comment'):
         if command.get(key) is not None:
             entry[key] = command[key]
     record['history'].append(entry)
@@ -169,6 +169,12 @@ def review_gate(context, ctl, output, reasons):
             yield from save(context, ctl, 'awaiting_review', 'reminder')
             continue
         command = command_payload(decision.result)
+        # Multiple copies of an in-flight decision can reach the orchestration.
+        # A correction may have cleared the original vote from approvals; history persists.
+        if command.get('command_fingerprint') and any(
+                event.get('command_id') == command['command_id'] for event in ctl['record']['history']):
+            decision = context.wait_for_external_event('ReviewDecision')
+            continue
         choice = command.get('decision')
         actor = str(command.get('actor') or 'key-caller')
         command['actor'] = actor

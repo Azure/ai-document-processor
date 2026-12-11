@@ -125,7 +125,7 @@ def test_acknowledged_approval_is_never_repeated(journal, waiting_case, status):
     def request(*args):
         calls.append(args)
         return SimpleNamespace(status_code=202 if status == 'pending-202' else status,
-            text=json.dumps({'command_id': 'receipt', 'accepted': True,
+            text=json.dumps({'command_id': args[2]['command_id'], 'accepted': True,
                              'confirmation': 'pending' if status == 'pending-202' else 'recorded'}))
     client = SimpleNamespace(request=request)
     journal.approve(client, waiting_case)
@@ -145,8 +145,9 @@ def test_load_timeout_reconciles_one_decision(journal, waiting_case, outcome):
     case = copy.deepcopy(waiting_case)
     def apply(body):
         case['status'] = 'completed'
-        case['approvals'].append({'actor': body['actor'], 'command_id': 'server-id'})
-        case['history'].append(dict(event='approved', command_id='server-id', **body))
+        case['approvals'].append({'actor': body['actor'], 'command_id': body['command_id']})
+        case['history'].append(dict(event='approved', **body))
+        case['released_by'] = 'person'
     def post(method, path, body):
         assert method == 'POST' and path == 'reviews/' + case['id'] + '/decision'
         calls.append(body.copy())
@@ -157,14 +158,18 @@ def test_load_timeout_reconciles_one_decision(journal, waiting_case, outcome):
         assert body == calls[0]
         apply(body)
         return SimpleNamespace(status_code=409 if outcome == 'late-first-request' else 202,
-                               text=json.dumps({'command_id': 'server-id'}))
+                               text=json.dumps({'command_id': body['command_id']}))
     client = SimpleNamespace(request=post, get=lambda path: case)
     journal.approve(client, waiting_case)
     restored = recovery.Journal(journal.path, json.loads(journal.path.read_text()))
     restored.approve(client, waiting_case)
     assert len(calls) == (1 if outcome == 'already-recorded' else 2)
     assert len(case['approvals']) == 1
-    assert restored.report['approvals'][case['id']]['command_id'] == 'server-id'
+    assert restored.report['approvals'][case['id']]['command_id'] == calls[0]['command_id']
+    assert restored.recorded_decisions([case]) == 1
+    case['history'].append(copy.deepcopy(case['history'][0]))
+    with pytest.raises(ValueError, match='one recorded'):
+        restored.recorded_decisions([case])
 
 
 def test_legacy_journal_recovers_original_payload(journal, waiting_case):
@@ -221,7 +226,29 @@ def test_second_timeout_leaves_recoverable_journal(journal, waiting_case):
         journal.approve(client, waiting_case)
     assert len(calls) == 2 and calls[0] == calls[1]
     entry = json.loads(journal.path.read_text())['approvals'][waiting_case['id']]
-    assert entry['state'] == 'submitting' and entry['reference'] == calls[0]['comment']
+    assert entry['state'] == 'submitting' and entry['requested_command_id'] == calls[0]['command_id']
+
+
+def test_receipt_for_another_command_cannot_pass(journal, waiting_case):
+    wrong = SimpleNamespace(status_code=202, text='{"command_id": "other"}')
+    with pytest.raises(RuntimeError, match='does not match'):
+        journal.approve(SimpleNamespace(request=lambda *args: wrong), waiting_case)
+    assert 'http_status' not in journal.report['approvals'][waiting_case['id']]
+
+
+def test_resume_sends_same_wire_id_after_process_dies(journal, waiting_case):
+    ids = []
+    def post(*args):
+        ids.append(args[2]['command_id'])
+        if len(ids) == 1:
+            raise SystemExit('interrupted after sending')
+        return SimpleNamespace(status_code=202, text=json.dumps({'command_id': ids[-1]}))
+    client = SimpleNamespace(request=post, get=lambda _: waiting_case)
+    with pytest.raises(SystemExit):
+        journal.approve(client, waiting_case)
+    restored = recovery.Journal(journal.path, json.loads(journal.path.read_text()))
+    restored.approve(client, waiting_case)
+    assert ids == [restored.report['approvals'][waiting_case['id']]['requested_command_id']] * 2
 
 
 def test_case_ids_are_bound_to_original_name_and_etag(journal):

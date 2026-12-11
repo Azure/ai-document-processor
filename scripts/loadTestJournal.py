@@ -146,6 +146,28 @@ class Journal:
             self.error('upload-error', error, name=name)
             raise
 
+    @staticmethod
+    def matches_decision(entry, event):
+        if entry.get('requested_command_id') or entry.get('command_id'):
+            return event.get('command_id') == (entry.get('requested_command_id') or entry['command_id'])
+        if 'reference' in entry:
+            return event.get('comment') == entry['reference']
+        # Earlier load journals submitted this actor with an empty comment.
+        return event.get('actor') == 'synthetic-load-reviewer' and not event.get('comment')
+
+    def recorded_decisions(self, records):
+        seen = set()
+        for record in records:
+            entry = self.report['approvals'][record['id']]
+            votes = record['approvals']
+            events = [event for event in record['history'] if event['event'] == 'approved']
+            if (record.get('released_by') != 'person' or len(votes) != 1 or len(events) != 1
+                    or not votes[0].get('command_id') or votes[0]['command_id'] != events[0].get('command_id')
+                    or votes[0]['command_id'] in seen or not self.matches_decision(entry, events[0])):
+                raise ValueError('Expected one recorded load decision for case ' + record['id'])
+            seen.add(votes[0]['command_id'])
+        return len(seen)
+
     def confirmed_approval(self, client, name, upload, entry):
         identifier = upload['case_id']
         live = client.get('reviews/' + identifier)
@@ -156,11 +178,7 @@ class Journal:
         for event in live['history']:
             if event['event'] != 'approved' or event.get('command_id') not in votes:
                 continue
-            if 'reference' in entry:
-                matches = event.get('comment') == entry['reference']
-            else:
-                # Older journals submitted this actor with an empty comment.
-                matches = event.get('actor') == 'synthetic-load-reviewer' and not event.get('comment')
+            matches = self.matches_decision(entry, event)
             if matches:
                 with self.lock:
                     entry.update(state='confirmed', command_id=event['command_id'])
@@ -184,9 +202,8 @@ class Journal:
                 if (record.get('status') != 'awaiting_review' or record.get('approvals_required') != 1
                         or record.get('source_etag') != upload['etag'] or record.get('approvals') != []):
                     raise ValueError('Expected an unapproved single-approval case for the reserved upload')
-                # The API includes comments in its durable approval history. Keep the
-                # same reference across timeouts, restarts and server-side revisions.
-                entry = {'state': 'submitting', 'utc': utc(), 'reference': str(uuid.uuid4())}
+                # Persist the wire ID before sending, including on a process crash.
+                entry = {'state': 'submitting', 'utc': utc(), 'requested_command_id': str(uuid.uuid4())}
                 self.report['approvals'][identifier] = entry
                 self.save()
         if entry.get('http_status') in (202, 503) or entry['state'] == 'confirmed':
@@ -194,7 +211,9 @@ class Journal:
         if entry.get('http_status') not in (None, 409):
             raise RuntimeError('Prior approval returned HTTP ' + str(entry['http_status']))
         body = {'decision': 'approve', 'actor': 'synthetic-load-reviewer'}
-        if 'reference' in entry:
+        if 'requested_command_id' in entry:
+            body['command_id'] = entry['requested_command_id']
+        elif 'reference' in entry:
             body['comment'] = entry['reference']
 
         # A late first request can race the repeat. This specific workflow
@@ -219,6 +238,9 @@ class Journal:
                 reply = json.loads(response.text)
             except (ValueError, TypeError):
                 reply = {}
+            if response.status_code == 202 and 'requested_command_id' in entry and (
+                    not isinstance(reply, dict) or reply.get('command_id') != entry['requested_command_id']):
+                raise RuntimeError('Approval receipt does not match the submitted command ID')
             with self.lock:
                 self.report['approvals'][identifier].update(state='responded', http_status=response.status_code,
                     receipt=receipt, finished_utc=utc(), command_id=reply.get('command_id') if isinstance(reply, dict) else None,

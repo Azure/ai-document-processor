@@ -34,7 +34,7 @@ class Client:
 
     async def raise_event(self, identifier, name, payload):
         self.events.append((name, payload))
-        self.record['history'].append({'command_id': payload['command_id']})
+        self.record['history'].append({k: payload[k] for k in ('command_id', 'command_fingerprint') if k in payload})
         self.record['status'] = 'cancelled' if name == 'ReviewCancel' else 'processing'
 
 
@@ -85,6 +85,39 @@ def test_submitted_command_returns_pending_receipt_when_confirmation_expires(api
     assert receipt['command_id'] == client.events[0][1]['command_id']
     assert 'status' not in receipt and record['status'] == status and record['history'] == []
     assert len(client.events) == 1
+
+
+COMMAND_ID = '5c3239d6-e6d1-43ef-b515-dd97eb3f2ef3'
+
+
+def test_client_decision_id_survives_reminder_and_completed_replay(api, monkeypatch):
+    record = {'id': 'case', 'status': 'awaiting_review', 'revision': 1, 'history': [], 'approvals': []}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda _: record)
+    fast_confirmation_clock(api, monkeypatch)
+    delayed = DelayedClient(record)
+    endpoint = api.command.build().get_user_function().__wrapped__
+    body = {'decision': 'approve', 'actor': 'one', 'command_id': COMMAND_ID}
+    first = asyncio.run(endpoint(request(body=body), delayed))
+    assert json.loads(first.get_body())['command_id'] == COMMAND_ID
+    record['revision'] += 1
+    record['history'].append({'event': 'reminder'})
+    client = Client(record)
+    second = asyncio.run(endpoint(request(body=body), client))
+    assert second.status_code == 202
+    assert json.loads(second.get_body())['command_id'] == COMMAND_ID
+    assert delayed.events == client.events
+    record['status'] = 'completed'
+    replay = asyncio.run(endpoint(request(body=body), client))
+    assert replay.status_code == 202 and json.loads(replay.get_body())['confirmation'] == 'recorded'
+    for change in ({'actor': 'two'}, {'decision': 'reject'}, {'corrected_output': {'total': 4}}):
+        assert asyncio.run(endpoint(request(body=body | change), client)).status_code == 409
+    assert len(client.events) == 1
+
+
+@pytest.mark.parametrize('bad_id', [123, None, 'invalid', COMMAND_ID.upper()])
+def test_invalid_client_decision_id(api, bad_id):
+    with pytest.raises(ValueError, match='UUIDv4'):
+        api.command_body(request(body={'decision': 'approve', 'command_id': bad_id}), 'decision', 'case')
 
 
 def test_concurrent_pending_duplicates_keep_the_same_command_id(api, monkeypatch):
