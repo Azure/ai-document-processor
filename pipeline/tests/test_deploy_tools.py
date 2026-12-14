@@ -104,6 +104,13 @@ def test_azd_parameter_names_are_declared_in_the_template():
     assert supplied <= declared, 'Undeclared ARM parameters: ' + str(sorted(supplied - declared))
 
 
+def test_vm_antimalware_follows_its_documented_environment_variable():
+    root = Path(__file__).resolve().parents[2]
+    parameters = json.loads((root / 'infra/main.parameters.json').read_text())['parameters']
+    assert parameters['vmAntiMalware'] == {'value': '${AZURE_VM_ANTIMALWARE=true}'}
+    assert json.loads((root / 'infra/main.json').read_bytes())['parameters']['vmAntiMalware']['defaultValue'] is True
+
+
 @pytest.mark.parametrize('module,account', [('storagePe', 'storage'), ('procStoragePe', 'procFuncStorage')])
 def test_private_endpoint_writes_on_each_storage_account_are_serial(module, account):
     compiled = Path(__file__).resolve().parents[2] / 'infra/main.json'

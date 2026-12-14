@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "10217656581955570018"
+      "templateHash": "7729562585235244727"
     }
   },
   "definitions": {
@@ -68,7 +68,7 @@
     "location": {
       "type": "string",
       "metadata": {
-        "description": "Location for the Static Web App and Azure Function App. Only the following locations are allowed: centralus, eastus2, westeurope, westus2, southeastasia"
+        "description": "Region for the Function App and the other resources. Set by azd from AZURE_LOCATION. Choose a region that offers the selected hosting plan."
       }
     },
     "aoaiLocation": {
@@ -101,7 +101,7 @@
       "minLength": 6,
       "maxLength": 72,
       "metadata": {
-        "description": "Test vm gpt user password. Use strong password with letters and numbers. Needed only when choosing network isolation and create bastion option. If not creating with network isolation you can write anything. Password must be between 6-72 characters long and must satisfy at least 3 of password complexity requirements from the following: 1-Contains an uppercase character, 2-Contains a lowercase character, 3-Contains a numeric digit, 4-Contains a special character, 5- Control characters are not allowed."
+        "description": "Initial administrator password for the test VM. The template always requires a value; it is used only when deployVM and networkIsolation are both true. 6-72 characters with at least three of: uppercase, lowercase, digit, symbol. No control characters."
       }
     },
     "deployVM": {
@@ -129,7 +129,7 @@
       "type": "string",
       "defaultValue": "",
       "metadata": {
-        "description": "Test vm gpt user name. Needed only when choosing network isolation and create bastion option. If not you can leave it blank."
+        "description": "Administrator user name for the test VM. Empty uses adp-user. Used only when a VM is deployed."
       }
     },
     "multiModal": {
@@ -138,7 +138,10 @@
       "allowedValues": [
         false,
         true
-      ]
+      ],
+      "metadata": {
+        "description": "Send PDF pages and supported images directly to the model instead of using Document Intelligence (AOAI_MULTI_MODAL)."
+      }
     },
     "ai_vision_enabled": {
       "type": "bool",
@@ -146,7 +149,10 @@
       "allowedValues": [
         false,
         true
-      ]
+      ],
+      "metadata": {
+        "description": "Unsupported. When true, documents not handled by multimodal mode end with an unsupported-configuration status (AI_VISION_ENABLED)."
+      }
     },
     "logContent": {
       "type": "bool",
@@ -171,19 +177,31 @@
     },
     "reviewContainerName": {
       "type": "string",
-      "defaultValue": "reviews"
+      "defaultValue": "reviews",
+      "metadata": {
+        "description": "Cosmos DB container for review records. Created even when review is off."
+      }
     },
     "reviewConfigFile": {
       "type": "string",
-      "defaultValue": "review.yaml"
+      "defaultValue": "review.yaml",
+      "metadata": {
+        "description": "Review rules file name in the prompts container."
+      }
     },
     "releaseContainer": {
       "type": "string",
-      "defaultValue": "gold"
+      "defaultValue": "gold",
+      "metadata": {
+        "description": "Existing blob container that receives released (approved) output."
+      }
     },
     "reviewAuthClientId": {
       "type": "string",
-      "defaultValue": ""
+      "defaultValue": "",
+      "metadata": {
+        "description": "Application (client) ID of the review app registration. Empty selects key mode; a value selects Entra mode and configures App Service Authentication."
+      }
     },
     "reviewAuthAllowedClientIds": {
       "type": "string",
@@ -194,31 +212,49 @@
     },
     "reviewAuthSecretUri": {
       "type": "string",
-      "defaultValue": ""
+      "defaultValue": "",
+      "metadata": {
+        "description": "Key Vault secret URI of the review app client secret for browser sign-in. Empty allows bearer-token callers only."
+      }
     },
     "reviewNotifySecretUri": {
       "type": "string",
-      "defaultValue": ""
+      "defaultValue": "",
+      "metadata": {
+        "description": "Key Vault secret URI holding the HTTPS notification webhook address. Empty disables notifications."
+      }
     },
     "reviewPageEnabled": {
       "type": "bool",
-      "defaultValue": false
+      "defaultValue": false,
+      "metadata": {
+        "description": "Serve the optional review page at /api/review."
+      }
     },
     "historyRetentionDays": {
       "type": "int",
       "defaultValue": 0,
-      "minValue": 0
+      "minValue": 0,
+      "metadata": {
+        "description": "Days to keep finished Durable instance history. 0 disables the daily cleanup."
+      }
     },
     "reviewRecordRetentionDays": {
       "type": "int",
       "defaultValue": 0,
-      "minValue": 0
+      "minValue": 0,
+      "metadata": {
+        "description": "Days to keep finished review records. 0 keeps them indefinitely."
+      }
     },
     "maximumInstanceCount": {
       "type": "int",
       "defaultValue": 100,
       "minValue": 1,
-      "maxValue": 1000
+      "maxValue": 1000,
+      "metadata": {
+        "description": "Maximum Flex Consumption instance count. Ignored on Dedicated."
+      }
     },
     "principalId": {
       "type": "string",

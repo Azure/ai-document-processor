@@ -56,6 +56,9 @@
         "vmSize": {
             "value": "${AZURE_VM_SIZE}"
         },
+        "vmAntiMalware": {
+            "value": "${AZURE_VM_ANTIMALWARE=true}"
+        },
         "vmSourceRepository": {
             "value": "${VM_SOURCE_REPOSITORY=Azure/ai-document-processor}"
         },

@@ -30,7 +30,7 @@ param identities identityInfo[] = union([], [{
   principalType: principalType
 }])
 
-@description('Location for the Static Web App and Azure Function App. Only the following locations are allowed: centralus, eastus2, westeurope, westus2, southeastasia')
+@description('Region for the Function App and the other resources. Set by azd from AZURE_LOCATION. Choose a region that offers the selected hosting plan.')
 param location string
 
 @description('Location for the Azure AI Foundry account. If AOAI_LOCATION env var is set, that value is used. Otherwise defaults to the same region as AZURE_LOCATION. Set via: azd env set AOAI_LOCATION <region>')
@@ -50,7 +50,7 @@ var _networkIsolation = networkIsolation
 
 @minLength(6)
 @maxLength(72)
-@description('Test vm gpt user password. Use strong password with letters and numbers. Needed only when choosing network isolation and create bastion option. If not creating with network isolation you can write anything. Password must be between 6-72 characters long and must satisfy at least 3 of password complexity requirements from the following: 1-Contains an uppercase character, 2-Contains a lowercase character, 3-Contains a numeric digit, 4-Contains a special character, 5- Control characters are not allowed.')
+@description('Initial administrator password for the test VM. The template always requires a value; it is used only when deployVM and networkIsolation are both true. 6-72 characters with at least three of: uppercase, lowercase, digit, symbol. No control characters.')
 @secure()
 param vmUserInitialPassword string
 
@@ -65,15 +65,15 @@ var _deployVM = deployVM
 param deployVPN bool = false
 var _deployVPN = deployVPN
 
-@description('Test vm gpt user name. Needed only when choosing network isolation and create bastion option. If not you can leave it blank.')
+@description('Administrator user name for the test VM. Empty uses adp-user. Used only when a VM is deployed.')
 param vmUserName string = ''
 var _vmUserName = !empty(vmUserName) ? vmUserName : 'adp-user'
 
-
+@description('Send PDF pages and supported images directly to the model instead of using Document Intelligence (AOAI_MULTI_MODAL).')
 @allowed([false, true])
 param multiModal bool = false
 
-
+@description('Unsupported. When true, documents not handled by multimodal mode end with an unsupported-configuration status (AI_VISION_ENABLED).')
 @allowed([false, true])
 param ai_vision_enabled bool = false
 
@@ -85,19 +85,29 @@ param outputKeepFolders bool = false
 
 @description('Enable the durable human review gate. Off preserves the original silver-only flow.')
 param humanReviewEnabled bool = false
+@description('Cosmos DB container for review records. Created even when review is off.')
 param reviewContainerName string = 'reviews'
+@description('Review rules file name in the prompts container.')
 param reviewConfigFile string = 'review.yaml'
+@description('Existing blob container that receives released (approved) output.')
 param releaseContainer string = 'gold'
+@description('Application (client) ID of the review app registration. Empty selects key mode; a value selects Entra mode and configures App Service Authentication.')
 param reviewAuthClientId string = ''
 @description('Optional comma-separated application (client) IDs allowed to call the Entra review API.')
 param reviewAuthAllowedClientIds string = ''
+@description('Key Vault secret URI of the review app client secret for browser sign-in. Empty allows bearer-token callers only.')
 param reviewAuthSecretUri string = ''
+@description('Key Vault secret URI holding the HTTPS notification webhook address. Empty disables notifications.')
 param reviewNotifySecretUri string = ''
+@description('Serve the optional review page at /api/review.')
 param reviewPageEnabled bool = false
+@description('Days to keep finished Durable instance history. 0 disables the daily cleanup.')
 @minValue(0)
 param historyRetentionDays int = 0
+@description('Days to keep finished review records. 0 keeps them indefinitely.')
 @minValue(0)
 param reviewRecordRetentionDays int = 0
+@description('Maximum Flex Consumption instance count. Ignored on Dedicated.')
 @minValue(1)
 @maxValue(1000)
 param maximumInstanceCount int = 100
