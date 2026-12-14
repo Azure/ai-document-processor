@@ -2,6 +2,22 @@
 
 ## Unreleased pipeline fixes
 
+### Upgrade notes
+
+- Network-isolated deployments must set `BLOB_TRIGGER_SOURCE` to a polling source
+  (`LogsAndContainerScan` on Dedicated, `PrivateTimerScan` on Flex Consumption).
+  The preprovision hook now refuses the default `EventGrid` source when
+  `AZURE_NETWORK_ISOLATION=true`.
+- Linux deployments made with the earlier `postDeploy.sh` have an Event Grid
+  subscription named `bronze-blob-created-<function app name>`. Set
+  `BRONZE_EVENT_SUBSCRIPTION_NAME` to that name before deploying; otherwise the
+  deploy hook stops rather than add a second subscription (the default name is
+  `bronze-blob-trigger`).
+- `host.json` now caps Durable concurrency per instance at 8 activity functions
+  and 10 orchestrator functions.
+- The `reviews` Cosmos container is created even when human review is off. It has
+  its own autoscale throughput with a 1000 RU/s maximum.
+
 Approval callers can supply a stable command ID. The load client records it
 before submission, reconciles ambiguous responses with case history and counts
 distinct recorded decisions as well as gold outputs. An optional waiting
