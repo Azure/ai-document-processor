@@ -185,6 +185,21 @@ def test_content_logging_requires_opt_in(runtime, caplog):
         assert 'ZEBRA-visible' in caplog.text
 
 
+def test_content_logging_loads_configuration_once(runtime, monkeypatch):
+    module = runtime.modules['pipelineUtils.content_logging']
+    created = []
+
+    class Counted(module.Configuration):
+        def __init__(self):
+            created.append(self)
+
+    monkeypatch.setattr(module, 'Configuration', Counted)
+    monkeypatch.setattr(module, '_config', None)
+    for _ in range(5):
+        assert module.content_logging_enabled() is False
+    assert len(created) == 1
+
+
 @pytest.mark.parametrize('failed_roles', [('system',), ('user',), ('assistant',), ('system', 'user', 'assistant')])
 def test_history_failure_preserves_one_model_call_and_result(runtime, monkeypatch, caplog, failed_roles):
     module = runtime.modules['pipelineUtils.azure_openai']

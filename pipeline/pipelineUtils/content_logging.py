@@ -3,8 +3,15 @@ import logging
 from configuration import Configuration
 
 
+_config = None
+
+
 def content_logging_enabled():
-    return Configuration().read_env_boolean('LOG_CONTENT', False)
+    # Each Configuration() authenticates and loads App Configuration; reuse one.
+    global _config
+    if _config is None:
+        _config = Configuration()
+    return _config.read_env_boolean('LOG_CONTENT', False)
 
 
 def log_content(label, value):
