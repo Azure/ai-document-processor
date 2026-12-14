@@ -201,12 +201,20 @@ route then requires the platform's signed-in principal. Never enable
 configuration. Never use a local reverse proxy that trusts caller-supplied
 identity headers.
 
-Create the application with an administrator in the intended tenant. Supply the
+Create the application with an account that may register applications in the
+intended tenant; some tenants restrict this to administrators. Supply the
 existing subscription and azd environment explicitly; the script refuses a CLI
 tenant/subscription mismatch and never signs anyone in. Its private state file
 allows interrupted application creation to be reconciled before another create.
 
+The command reads its values from the azd environment. Load them into the
+shell first; the hostname comes from the `PROCESSING_FUNCTION_URL` output.
+
 ```powershell
+azd env get-values | ForEach-Object {
+  if ($_ -match '^([^=]+)="?(.*?)"?$') { Set-Item "env:$($Matches[1])" $Matches[2] }
+}
+$env:FUNCTION_HOSTNAME = ([uri]$env:PROCESSING_FUNCTION_URL).Host
 python scripts/setupReviewAuth.py --tenant $env:AZURE_TENANT_ID --subscription $env:AZURE_SUBSCRIPTION_ID --environment $env:AZURE_ENV_NAME --hostname $env:FUNCTION_HOSTNAME --role Review.Finance
 ```
 
