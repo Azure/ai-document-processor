@@ -8,11 +8,20 @@ eval:
     invoice_date: {match: date}
     vendor: {match: text}
   tiers:
+    # Thresholds sit below the lowest of seven runs of the shipped prompt: the
+    # pass mark by four fields (about two points), each field minimum by two
+    # documents. See docs/evaluation.md#how-the-thresholds-were-chosen.
     challenge:
       folder: challenge
-      pass_mark: 0.85
+      pass_mark: 0.93
       fields:
-        total: {min: 0.80}
+        invoice_number: {min: 0.86}
+        vendor: {min: 0.82}
+        invoice_date: {min: 0.89}
+        purchase_order: {min: 0.89}
+        total: {min: 0.89}
+        currency: {min: 0.93}
+        marker: {min: 0.86}
 tune:
   holdout_percent: 30
   max_rounds: 3
