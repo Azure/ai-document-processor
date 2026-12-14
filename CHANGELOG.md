@@ -17,6 +17,10 @@
   and 10 orchestrator functions.
 - The `reviews` Cosmos container is created even when human review is off. It has
   its own autoscale throughput with a 1000 RU/s maximum.
+- With human review on in Entra mode, `POST /api/client` returns only the
+  instance ID. It no longer includes the Durable status and management URLs,
+  because those carry a key that can raise review decisions directly. Key mode
+  and review-off deployments are unchanged.
 
 Approval callers can supply a stable command ID. The load client records it
 before submission, reconciles ambiguous responses with case history and counts
