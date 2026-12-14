@@ -19,24 +19,33 @@ the [deployment tool prerequisites](evaluation.md) in the Python environment use
 by the hooks (`PYTHON`, or `python` on PATH). Use the same environment name, tenant,
 subscription and resource group throughout. Stop on any failed command.
 
-Run eval/load and other data scripts for perimeter-protected storage from an Azure
-or VNet-connected runner with the permitted identity and network path: NSP must
-allow that path, while private-endpoint-only storage requires private DNS/routing.
-Use that same identity and network path for rehearsal and full load.
+Run the evaluation, load-test and other data scripts from a runner that can reach
+the private storage: a VNet-connected machine with private DNS resolution, or, for
+storage behind a network security perimeter, a path and identity the perimeter
+allows. Use the same identity and network path for a trial run and a full run.
 
 ### Existing private runner, without a new VM
 
-From an initialized azd environment on a runner that already reaches the private
-services, set the options before provisioning:
+From an initialized azd environment (with subscription, location, resource group
+and `AZURE_PRINCIPAL_ID` set, as in the [README](../README.md#deployment-instructions))
+on a runner that already reaches the private services, set the options before
+provisioning:
 
 ```sh
+azd env set AZURE_TENANT_ID <tenant-id> --no-prompt
 azd env set AZURE_NETWORK_ISOLATION true --no-prompt
 azd env set FUNCTION_APP_HOST_PLAN Dedicated --no-prompt
 azd env set BLOB_TRIGGER_SOURCE LogsAndContainerScan --no-prompt
 azd env set AZURE_DEPLOY_VM false --no-prompt
+azd env set AZURE_DEPLOY_VPN false --no-prompt
+# The template requires a VM password even without a VM.
+azd env config set infra.parameters.vmUserInitialPassword "<value>" --no-prompt
 azd provision --no-prompt
 azd deploy --no-prompt
 ```
+
+The password must be 6-72 characters and contain three of lower case, upper case,
+digits and symbols. It is stored only in the local, Git-ignored azd environment.
 
 For private Flex, use `FlexConsumption` and `PrivateTimerScan` in place of
 `Dedicated` and `LogsAndContainerScan` in the provisioning steps. Use SKU
@@ -128,8 +137,11 @@ $vmManagedIdentityClientId
 ```
 
 Wait for the ARM deployment, including the VM extension and configuration seed,
-to succeed. Retain the returned VM managed-identity client ID. From the VM, use the
-same published checkout and environment name. The bootstrap uses its own SYSTEM
+to succeed. Retain the returned VM managed-identity client ID. The VM bootstrap
+checks out the pinned commit to `C:\github\ai-document-processor` and logs to
+`C:\WindowsAzure\Logs\CMFAI_CustomScriptExtension.txt` and
+`C:\WindowsAzure\Logs\adp-bootstrap-*`. Sign in through Bastion and work from that
+checkout with the same environment name. The bootstrap uses its own SYSTEM
 profile; an interactive user must authenticate explicitly rather than inheriting
 that profile. Set the same four `AZURE_*` identity/environment values above and
 `TEST_VM_MANAGED_IDENTITY_CLIENT_ID` to the returned client ID. Install the pinned
@@ -191,18 +203,20 @@ apart, within the bootstrap deadline; a zero exit code with that failure is not
 accepted. Required commands and Python/azd versions are checked before checkout
 and authentication. After a terminal bootstrap failure, inspect its logs and
 installed tools before retrying; confirm no installer remains active. Keep the
-published source pin and record any scoped prerequisite repair. A manual repair
-does not turn the failed extension or deployment into successful evidence.
+published source pin and note any manual repair. A manual repair does not change
+the failed status of the extension or deployment.
 
 For a terminal package-feed failure with no installer still running, the VM's
 existing privileged bootstrap runner can resume only missing required packages.
 Set the original tenant/subscription/group/environment and managed-identity client
 and principal IDs, plus the full published repair commit in `VM_SOURCE_COMMIT`.
+The principal ID is not a deployment output; read it with
+`az identity list -g $env:AZURE_RESOURCE_GROUP --query "[?clientId=='$env:TEST_VM_MANAGED_IDENTITY_CLIENT_ID'].principalId" -o tsv`.
 This command also resumes the pinned checkout, explicit identity verification,
 development dependencies and configuration seed; it skips existing commands and
 optional GUI/npm setup. It does not redeploy infrastructure or clear failed ARM
 status. After it succeeds, continue the same-environment handoff below and normal
-hooks/deployment, recording the original failure and manual recovery separately.
+hooks and deployment.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -262,7 +276,8 @@ this recovery does not invent missing parent outputs or change the failed status
 
 Run deployment hooks and data-plane tools from a host with access to the private
 services. The template keeps the Function public endpoint disabled. Startup,
-preprovision and predeploy checks reject unsupported combinations. Direct ARM
+preprovision and predeploy checks reject combinations outside the table at the
+top of this page. Direct ARM
 deployers must supply the same Bicep parameters and run the hooks; do not bypass
 their compatibility check when publishing application code.
 
@@ -309,18 +324,20 @@ resource, so identical service tags do not select the old app. Keep only one act
 pipeline bronze listener; a separate hub does not prevent two apps from processing one upload.
 Do not change existing host or hub IDs with unfinished work.
 
-To verify automatic ingestion, upload a fresh marked blob to `bronze` from within
-the private network and observe a new orchestration without calling `/api/client`.
-Exercise both rule release and waiting review, then restart and approve the waiting
-case using its unchanged instance ID. Direct API tests are useful separately but
-do not establish upload-trigger behavior. Repeat the public Event Grid smoke checks
-on the other hosting plan; no fully private Flex support is claimed here.
+To verify automatic ingestion, upload a new blob to `bronze` from within the
+private network and check that a new orchestration starts without calling
+`/api/client`. With review on, check both rule release and a waiting review, then
+restart the app and approve the waiting case under its unchanged instance ID.
+Starting a case through the API does not test the upload trigger.
+
+Polling sources read existing blobs as well as new ones: the first poll after
+switching to `LogsAndContainerScan` or `PrivateTimerScan` can start work for blobs
+already in `bronze`. Move or remove processed inputs first if that is not wanted.
 
 ## Measured polling latency and limits
 
-On 2026-12-07, 200 uploads on runtime commit
-`abca1dcf3394bd55fd1af49dc03962fa615014d8` automatically created 200 Durable
-instances. The deployment used one Dedicated B1 instance in West US 3,
+In one measurement, 200 uploads automatically created 200 Durable instances.
+The deployment used one Dedicated B1 instance in West US 3,
 `LogsAndContainerScan`, eight upload workers, and Durable concurrency limits of
 eight activities and ten orchestrators. The model was `gpt-5-mini`, version
 `2025-08-07`, GlobalStandard capacity 100 in East US.
@@ -341,10 +358,8 @@ The median was about 2 minutes 57 seconds; the longest wait was about 5 minutes
 14 seconds. There were no unstarted instances, negative timing samples, observed
 failed/needs-attention states, or upload/read/run errors. At the final observation,
 six instances had completed and 194 were still running, including 28 waiting for
-review. The run added exactly 200 blobs to a container that grew from 207 to 407.
-An earlier separate 200-upload exercise had unusable timing receipts and is not
-included in these percentiles. This is one 200-document creation-latency sample,
-not a completion/soak test, a latency guarantee, or evidence for 10,000 documents.
+review. This is one 200-document sample of time to start, not a completion or
+sustained-load test, and not a latency guarantee.
 
 For workloads that cannot tolerate waits of several minutes, a queue-based path
 would need additional implementation: the uploader would enqueue the blob
@@ -410,15 +425,3 @@ obsolete store-scoped assignment.
 `ALLOW_STORAGE_KEY_ACCESS` remains `false` by default and now reaches both the data
 and Functions host storage accounts. Set it explicitly only when key access is
 required; it does not change network access or enable anonymous blob access.
-
-## Uploading a pair from a private runner
-
-Read the live rules and upload both PDFs in one guest command. Verify the
-expected rules digest inside that command before the first conditional create.
-Starting a separate guest command only to check the rules puts both requests
-in the VM agent queue and consumes the caller's deadline before either upload.
-
-If the caller times out, keep the Azure command name and read its instance view.
-A successful guest receipt includes each blob name and source ETag. Match those
-to the workflow's case ID and read its status before submitting another upload.
-A clean invoice can complete without creating a review record.
