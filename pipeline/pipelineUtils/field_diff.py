@@ -59,6 +59,10 @@ def matches(expected, actual, rule, default='exact'):
     if actual is MISSING:
         return False
     mode = rule.get('match', default)
+    if expected is None and mode != 'ignore':
+        # An expected null means the document does not contain the value: only null
+        # or a blank string is right, and any invented value is wrong.
+        return actual is None or (isinstance(actual, str) and not actual.strip())
     try:
         if mode == 'exact':
             if isinstance(expected, str) and isinstance(actual, str):
@@ -121,11 +125,55 @@ def score_documents(expected, actual, config=None):
     right = sum(d['right'] for d in documents.values())
     total = sum(d['total'] for d in documents.values())
     score = right / total if total else 0
-    passed = bool(total) and score >= config.get('pass_mark', .9)
+    pass_mark = config.get('pass_mark', .9)
+    failures = [] if total else ['no expected fields']
+    if total and score < pass_mark:
+        failures.append(f'score {score:.4f} below pass mark {pass_mark:.2f}')
     for path, values in totals.items():
-        passed = passed and values['score'] >= field_rule(path, config).get('min', 0)
-    return {'right': right, 'total': total, 'score': score, 'passed': passed,
-            'per_field': dict(totals), 'documents': documents}
+        minimum = field_rule(path, config).get('min', 0)
+        if minimum:
+            values['min'] = minimum
+        if values['score'] < minimum:
+            failures.append(f'{path} {values["score"]:.4f} below minimum {minimum:.2f}')
+    return {'right': right, 'total': total, 'score': score, 'passed': not failures, 'pass_mark': pass_mark,
+            'failures': failures, 'per_field': dict(totals), 'documents': documents}
+
+
+def tier_config(config, tier):
+    """The core tier uses the top-level rules; another tier inherits them and overrides its own."""
+    if tier == 'core':
+        return config
+    spec = config.get('tiers', {})[tier]
+    fields = {path: dict(rule) for path, rule in config.get('fields', {}).items()}
+    for path, rule in spec.get('fields', {}).items():
+        fields[path] = {**fields.get(path, {}), **rule}
+    return {**config, 'pass_mark': spec.get('pass_mark', config.get('pass_mark', .9)), 'fields': fields}
+
+
+def score_tiers(expected, actual, config=None):
+    """Score {tier: {document: answer}} with each tier's thresholds; every tier must pass.
+
+    The top-level score, per_field and documents cover all scored documents and are
+    informational; pass or fail comes only from the tiers.
+    """
+    config = config or {}
+    everything = {}
+    for documents in expected.values():
+        repeated = sorted(set(everything) & set(documents))
+        if repeated:
+            raise ValueError('Documents appear in more than one tier: ' + ', '.join(repeated))
+        everything.update(documents)
+    tiers = {name: score_documents(documents, actual, tier_config(config, name)) for name, documents in expected.items()}
+    combined = score_documents(everything, actual, config)
+    for name, result in tiers.items():
+        for document in result['documents']:
+            combined['documents'][document]['tier'] = name
+    combined['tiers'] = {name: {key: value for key, value in result.items() if key != 'documents'}
+                         for name, result in tiers.items()}
+    combined['failures'] = [f'{name}: {failure}' for name, result in tiers.items() for failure in result['failures']]
+    combined['passed'] = bool(tiers) and not combined['failures']
+    del combined['pass_mark']
+    return combined
 
 
 def corrections(original, corrected):

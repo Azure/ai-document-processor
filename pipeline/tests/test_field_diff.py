@@ -1,6 +1,6 @@
 import pytest
 
-from pipelineUtils.field_diff import MISSING, compare, corrections, score_documents
+from pipelineUtils.field_diff import MISSING, compare, corrections, score_documents, score_tiers, tier_config
 
 
 @pytest.mark.parametrize('mode,expected,actual,options', [
@@ -56,6 +56,48 @@ def test_field_minimum_and_empty_set_cannot_pass():
     assert not score_documents({}, {})['passed']
     config = {'pass_mark': .4, 'fields': {'a': {'min': .9}}}
     assert not score_documents({'x': {'a': 1, 'b': 1}}, {'x': {'a': 2, 'b': 1}}, config)['passed']
+
+
+@pytest.mark.parametrize('mode', ['exact', 'text', 'number', 'date', 'contains'])
+def test_expected_null_accepts_only_absent_values(mode):
+    config = {'fields': {'v': {'match': mode}}}
+    for absent in (None, '', '  '):
+        assert compare({'v': None}, {'v': absent}, config)['right'] == 1
+    for invented in ('PO-1', 0, '2026-01-01', 'None'):
+        assert compare({'v': None}, {'v': invented}, config)['right'] == 0
+    assert compare({'v': None}, {}, config)['right'] == 0
+
+
+def test_failures_name_the_threshold_that_was_missed():
+    config = {'pass_mark': .9, 'fields': {'a': {'min': .9}}}
+    report = score_documents({'x': {'a': 1, 'b': 1}, 'y': {'a': 1, 'b': 1}}, {'x': {'a': 2, 'b': 1}, 'y': {'a': 1, 'b': 1}}, config)
+    assert report['failures'] == ['score 0.7500 below pass mark 0.90', 'a 0.5000 below minimum 0.90']
+    assert report['per_field']['a']['min'] == .9 and 'min' not in report['per_field']['b']
+    assert score_documents({'x': {'a': 1}}, {'x': {'a': 1}}, config)['failures'] == []
+
+
+def test_tiers_inherit_rules_and_each_must_pass():
+    config = {'pass_mark': .9, 'fields': {'total': {'match': 'number', 'tolerance': .01, 'min': .95}},
+              'tiers': {'challenge': {'folder': 'challenge', 'pass_mark': .5, 'fields': {'total': {'min': .5}}}}}
+    assert tier_config(config, 'challenge')['fields']['total'] == {'match': 'number', 'tolerance': .01, 'min': .5}
+    assert tier_config(config, 'core') is config
+    expected = {'core': {'a.pdf': {'total': 1, 'po': None}},
+                'challenge': {'b.pdf': {'total': 2, 'po': 'P'}, 'c.pdf': {'total': 3, 'po': None}}}
+    actual = {'a.pdf': {'total': '1.00', 'po': None}, 'b.pdf': {'total': 2.004, 'po': 'P'}, 'c.pdf': {'total': 4, 'po': 'X'}}
+    report = score_tiers(expected, actual, config)
+    assert report['tiers']['core']['passed'] and report['tiers']['challenge']['score'] == .5
+    assert report['passed'] is True
+    assert report['documents']['c.pdf']['tier'] == 'challenge' and 'documents' not in report['tiers']['core']
+    assert (report['right'], report['total']) == (4, 6)
+    stricter = {**config, 'tiers': {'challenge': {'folder': 'challenge', 'pass_mark': .6}}}
+    report = score_tiers(expected, actual, stricter)
+    assert report['passed'] is False and report['tiers']['core']['passed']
+    assert report['failures'] == ['challenge: score 0.5000 below pass mark 0.60', 'challenge: total 0.5000 below minimum 0.95']
+
+
+def test_a_document_cannot_be_scored_in_two_tiers():
+    with pytest.raises(ValueError, match='more than one tier'):
+        score_tiers({'core': {'a.pdf': {'v': 1}}, 'challenge': {'a.pdf': {'v': 1}}}, {}, {'tiers': {'challenge': {}}})
 
 
 def test_corrections_include_added_and_removed_fields():
