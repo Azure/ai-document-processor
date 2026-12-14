@@ -144,7 +144,7 @@
     "kind": "amended-total",
     "focus": "total",
     "reason": "An amended invoice that still prints the void original total.",
-    "wrong_answer": "total 1250.00 (the void total)"
+    "wrong_answer": "total 1320.00 (the void total)"
   },
   {
     "document": "ch-22-delivery-note.pdf",

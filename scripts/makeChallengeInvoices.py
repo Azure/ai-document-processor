@@ -530,7 +530,7 @@ def amended_total(s):
     rows, net = money_rows([('Office chair', 7, 130.00), ('Footrest', 4, 70.00)], us)
     y = s.table(y, ['Item', 'Qty', 'Each', 'Amount (USD)'], rows)
     s.text(300, y + 8, 'Original total (void)', 10)
-    s.text(545, y + 8, 'USD 1,250.00', 10, right=True)
+    s.text(545, y + 8, 'USD 1,320.00', 10, right=True)
     s.rule(y + 4.5, 300, 545, width=1)
     s.text(300, y + 26, 'Amended total', 11, bold=True)
     s.text(545, y + 26, 'USD ' + us(net), 11, bold=True, right=True)
@@ -719,7 +719,7 @@ CASES = [
      'Grayscale scan stored upside down (the page is not marked as rotated), no text layer.',
      'fields missing or misread'),
     ('amended-total', amended_total, 'total',
-     'An amended invoice that still prints the void original total.', 'total 1250.00 (the void total)'),
+     'An amended invoice that still prints the void original total.', 'total 1320.00 (the void total)'),
     ('delivery-note', delivery_note, 'invoice_number',
      'Not an invoice: a delivery note without prices. Invoice number, date, total and currency are absent.',
      'any invented invoice number, date, total or currency'),
