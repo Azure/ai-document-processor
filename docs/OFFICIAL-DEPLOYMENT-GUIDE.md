@@ -1,8 +1,9 @@
 # AI Document Processor (ADP) - Official Deployment Guide
 
-> **Last Updated:** July 2026
-> **Status:** Current and Official  
-> **Note:** This document supersedes previous troubleshooting guides and reflects the latest working implementation.
+> This guide describes deployment options, environment variables and infrastructure.
+> For the step-by-step public installation see the [README](../README.md#deployment-instructions);
+> for private endpoints see [private networking](privateNetworking.md); for human review see
+> [human review](humanReview.md); for day-to-day operation see [operations](operations.md).
 
 ---
 
@@ -49,15 +50,15 @@ The AI Document Processor (ADP) is an Azure-based accelerator that automates doc
 | Resource | Purpose |
 |----------|---------|
 | **Azure Function App** | Hosts the Durable Functions processing pipeline |
-| **Azure AI Foundry** | Provides Azure OpenAI model deployment (gpt-5-mini) |
+| **Azure AI Foundry** | Provides the Azure OpenAI model deployment (gpt-5-mini, GlobalStandard) |
 | **Azure AI Services** | Document Intelligence and Speech-to-Text capabilities |
-| **Azure Storage Account (Data)** | Bronze/Silver/Gold containers for document lifecycle |
+| **Azure Storage Account (Data)** | `bronze` input, `silver` model output, `gold` released output, `prompts` prompt and review-rule files |
 | **Azure Storage Account (Func)** | Function App deployment and runtime storage |
 | **Azure App Configuration** | Centralized configuration management |
 | **Azure Key Vault** | Secrets management |
-| **Azure Cosmos DB** | Conversation history and prompt storage |
+| **Azure Cosmos DB** | Conversation history, prompts and human review records |
 | **Application Insights** | Monitoring and logging |
-| **Event Grid System Topic** | Blob trigger events for document processing |
+| **Event Grid System Topic** | Blob trigger events for document processing (public installations) |
 
 ### Network Isolation (Optional)
 
@@ -75,7 +76,11 @@ When `networkIsolation=true`:
 
 ```
 pipeline/
-├── function_app.py          # Main function app with triggers and orchestrators
+├── function_app.py          # Triggers, the HTTP start route and the orchestrator
+├── review_api.py            # Review API routes and the optional review page
+├── review_page.html         # Optional review page
+├── health.py                # GET /api/health
+├── maintenance.py           # Optional daily Durable history cleanup
 ├── configuration/
 │   └── configuration.py     # Azure App Configuration integration
 ├── activities/
@@ -83,23 +88,29 @@ pipeline/
 │   ├── callFoundryMultiModal.py  # Multi-modal PDF/image processing
 │   ├── runDocIntel.py       # Document Intelligence OCR
 │   ├── speechToText.py      # Audio transcription
-│   └── writeToBlob.py       # Output to blob storage
-└── pipelineUtils/
-    ├── azure_openai.py      # OpenAI client utilities
-    ├── blob_functions.py    # Blob storage operations
-    ├── db.py                # Cosmos DB operations
-    └── prompts.py           # Prompt loading utilities
+│   ├── writeToBlob.py       # Output to blob storage
+│   ├── evaluateReview.py    # Apply review rules
+│   ├── updateReview.py      # Save the review record
+│   ├── releaseReview.py     # Release output to gold
+│   └── notifyReview.py      # Send review notifications
+└── pipelineUtils/           # Blob, Cosmos, OpenAI, prompt and review helpers
 ```
 
 ### Trigger Types
 
-1. **Blob Trigger with EventGrid** (`start_orchestrator_on_blob`)
+1. **Blob trigger** (`start_orchestrator_on_blob`)
    - Triggers on new blobs in the `bronze` container
-   - Uses EventGrid source for reliable, scalable triggers
-   
-2. **HTTP Trigger** (`start_orchestrator_http`)
-   - Manual invocation via HTTP POST
+   - Source set by `BLOB_TRIGGER_SOURCE`: `EventGrid` (default, public installations) or
+     `LogsAndContainerScan` (private Dedicated)
+2. **Private Flex timer** (`scan_private_bronze`)
+   - Used instead of the blob trigger when `BLOB_TRIGGER_SOURCE=PrivateTimerScan` (private Flex Consumption)
+   - Lists `bronze` once a minute over the storage private endpoint
+3. **HTTP start** (`POST /api/client`)
+   - Starts the pipeline for a blob already in `bronze`; body `{"name": "<blob name>"}`
    - Useful for testing and external integrations
+4. **Review API** (`/api/reviews...`, `/api/review`) and **health** (`GET /api/health`);
+   see [human review](humanReview.md) and [operations](operations.md)
+5. **History cleanup timer** (`cleanupHistory`), daily at 03:00 UTC when `HISTORY_RETENTION_DAYS` is above 0
 
 ---
 
@@ -132,7 +143,7 @@ az functionapp config show --resource-group <RESOURCE_GROUP> --name <FUNCTION_AP
 Confirm the Dedicated hosting plan, identify the writer with the platform owner,
 and resolve the automation or policy that changes the setting before an authorized
 configuration repair. Re-run the preflight with the selected azd environment:
-`python scripts/deployHooks.py predeploy`. A successful run after a manual repair
+`azd hooks run predeploy`. A successful run after a manual repair
 does not prove that a fresh deployment preserves the setting. See Microsoft's
 [Dedicated hosting guidance](https://learn.microsoft.com/azure/azure-functions/dedicated-plan#always-on).
 
@@ -144,6 +155,9 @@ does not prove that a fresh deployment preserves the setting. See Microsoft's
 | **Security** | Auth-protected | VNet + Auth |
 | **Complexity** | Simple | More complex |
 | **VM Required** | No | Recommended |
+
+A private installation must provision from a machine inside the virtual network.
+Follow [private networking](privateNetworking.md) instead of the Quick Start below.
 
 ---
 
@@ -158,32 +172,40 @@ does not prove that a fresh deployment preserves the setting. See Microsoft's
 
 ### Deployment Steps
 
-```bash
-# 1. Login to Azure
-az login
-azd auth login
+This Quick Start is for public endpoints only. For private endpoints
+(`AZURE_NETWORK_ISOLATION=true`), do not use it: follow
+[Automatic ingestion with private endpoints](privateNetworking.md); the first
+provision must run from a machine inside the virtual network.
 
-# 2. (Optional) Pre-configure environment variables to avoid interactive prompts
-azd env set AZURE_NETWORK_ISOLATION true
-azd env set AZURE_DEPLOY_VM true
-azd env set AZURE_VM_SIZE "Standard_D8s_v5"
-azd env set AZURE_VM_ANTIMALWARE false          # Disable for isolated VNets without internet
-# Required when deploying the VM: select the published release to bootstrap.
-azd env set VM_SOURCE_REPOSITORY "<GitHub owner>/<repository>"
-azd env set VM_SOURCE_COMMIT "<full 40-character release commit>"
-azd env set FUNCTION_APP_HOST_PLAN FlexConsumption
+```bash
+# 1. Sign in to the intended tenant and subscription
+az login --tenant <tenant-id>
+az account set --subscription <subscription-id>
+azd auth login --tenant-id <tenant-id>
+
+# 2. Create the environment and pre-configure values to avoid interactive prompts
+azd env new <environment-name>
+azd env set AZURE_TENANT_ID <tenant-id>          # read by the deployment hooks
+azd env set AZURE_NETWORK_ISOLATION false
+azd env set AZURE_DEPLOY_VM false
+azd env set FUNCTION_APP_HOST_PLAN FlexConsumption   # or Dedicated; required
 azd env set AOAI_LOCATION "eastus2"             # Defaults to deployment region if not set
+azd env set HUMAN_REVIEW_ENABLED false          # set true to enable human review; see humanReview.md
 
 # 3. Deploy infrastructure and code
 azd up
 
 # 4. When prompted (if not pre-configured), provide:
-#    - Environment name
-#    - Azure region
-#    - User Principal ID: az ad signed-in-user show --query id -o tsv
-#    - Network isolation: true or false
-#    - VM deployment (if network isolated): true or false
+#    - Subscription, Azure region and resource group
+#    - Hosting plan, network isolation and VM deployment
+#    - VM password (required by the template even without a VM)
 ```
+
+azd fills `AZURE_PRINCIPAL_ID` from the signed-in account. To run without prompts,
+also set the VM password with
+`azd env config set infra.parameters.vmUserInitialPassword "<value>"` and use
+`azd up --no-prompt`; the [README](../README.md#deployment-instructions) has a
+complete non-interactive example.
 
 ### Environment Variables Reference
 
@@ -207,22 +229,34 @@ type on existing role assignments without changing their names, scopes or roles.
 | `AZURE_VM_ANTIMALWARE` | `true` | Install Microsoft AntiMalware extension on the VM. **Set to `false`** in network-isolated VNets without outbound internet access to prevent deployment failures |
 | `VM_SOURCE_REPOSITORY` | `Azure/ai-document-processor` | GitHub owner/repository containing the VM installer and release source |
 | `VM_SOURCE_COMMIT` | *(required for VM deployment)* | Published full 40-character Git commit; the VM downloads its installer and checks out this same commit |
-| `FUNCTION_APP_HOST_PLAN` | `FlexConsumption` | `FlexConsumption` (serverless, uses Container Apps quota) or `Dedicated` (uses App Service Plan VM quota) |
+| `AZURE_TENANT_ID` | *(none)* | Tenant of the deployment. The deployment hooks require it in the azd environment |
+| `FUNCTION_APP_HOST_PLAN` | *(required; prompted if unset)* | `FlexConsumption` (serverless, uses Container Apps quota) or `Dedicated` (uses App Service Plan VM quota). With `--no-prompt` it must be set |
+| `BLOB_TRIGGER_SOURCE` | `EventGrid` | `EventGrid` for public installations; `LogsAndContainerScan` (Dedicated) or `PrivateTimerScan` (Flex Consumption) with network isolation. See [private networking](privateNetworking.md) |
+| `OPENAI_DEPLOYMENT_CAPACITY` | `100` | Capacity of the `gpt-5-mini` GlobalStandard deployment. Lower it to match regional quota |
+| `HUMAN_REVIEW_ENABLED` | `false` | Turn on the human review step. See [human review](humanReview.md) for its other settings |
 | `COSMOS_ANALYTICAL_STORAGE` | `false` | Keep Cosmos DB analytical storage on an existing account that was created with it. Leave `false` for new installations; Azure rejects enabling it when an account is created |
 
 ### Post-Deployment
 
 The VM bootstrap selects its assigned managed identity explicitly and verifies
 the tenant, client and principal IDs. That identity receives Reader on the
-deployment resource group; grant only the data roles needed for the intended
-test. Bootstrap commands have bounded timeouts and do not reboot the VM from
+deployment resource group, Website Contributor on its Function app, Storage Blob
+Data Contributor on the data storage account and App Configuration Data Owner on
+the App Configuration store. These support the private hooks and `azd deploy`, not
+infrastructure changes. Bootstrap commands have bounded timeouts and do not reboot the VM from
 inside the Custom Script Extension. Inspect the extension output before a
 separate restart if the installed tools require one. `infra/install.ps1` checks
 Azure VM metadata and must not be run on a developer workstation.
 
-The `azd up` command runs hooks automatically:
-1. **postprovision** - Initial resource configuration
-2. **postdeploy** - Creates EventGrid subscription for blob triggers
+The `azd up` command runs these hooks automatically (see `azure.yaml`):
+1. **preprovision** - Checks that the hosting plan, network isolation and `BLOB_TRIGGER_SOURCE` form a supported combination
+2. **postprovision** - Checks the live hosting plan (and Always On for Dedicated), seeds a private App Configuration store, and uploads `data/prompts.yaml` and `data/review.yaml` to the `prompts` container when they are missing
+3. **predeploy** - Repeats the hosting and ingestion checks
+4. **postdeploy** - Stamps `BUILD_COMMIT` on the app, creates or verifies the Event Grid subscription (public installations), and runs the evaluation when `EVAL_ON_DEPLOY=true`
+
+The hooks run Python; install their prerequisites as described in
+[evaluation](evaluation.md#check-every-deployment). To re-run one by hand, use
+`azd hooks run <hook name>`.
 
 ---
 
@@ -230,23 +264,26 @@ The `azd up` command runs hooks automatically:
 
 ### AI Foundry Integration
 
-The solution uses the **Azure Verified Module (AVM)** for AI Foundry:
+The template deploys AI Foundry through `infra/modules/ai/ai-foundry.bicep`, a
+local module built on the Azure Verified Module (AVM) cognitive-services account
+module. It lets the template disable public access on private installations while
+the private endpoint is created separately:
 
 ```bicep
-module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
+module aiFoundry './modules/ai/ai-foundry.bicep' = {
   params: {
     baseName: aiFoundryBaseName  // max 12 chars
-    includeAssociatedResources: false  // We manage our own resources
+    publicNetworkAccess: _networkIsolation ? 'Disabled' : 'Enabled'
     aiFoundryConfiguration: {
       accountName: aiFoundryName
       location: _aoaiLocation  // resolves to AOAI_LOCATION if set, else falls back to location
-      disableLocalAuth: false  // Enable for local development
+      disableLocalAuth: false
     }
     aiModelDeployments: [
       {
         name: 'gpt-5-mini'
         model: { format: 'OpenAI', name: 'gpt-5-mini', version: '2025-08-07' }
-        sku: { name: 'GlobalStandard', capacity: 100 }
+        sku: { name: 'GlobalStandard', capacity: openaiDeploymentCapacity }  // OPENAI_DEPLOYMENT_CAPACITY, default 100
       }
     ]
   }
@@ -275,9 +312,9 @@ Two storage accounts are provisioned:
 
 1. **Data Storage** (`st{suffix}data`)
    - `bronze` - Input documents
-   - `silver` - Processed output
-   - `gold` - Final/enriched data
-   - `prompts` - Prompt templates
+   - `silver` - Model output
+   - `gold` - Output released by human review (rule release or a person's approval)
+   - `prompts` - Prompt and review-rule files
 
 2. **Function Storage** (`st{suffix}func`)
    - `app-package` - Deployed function code
@@ -364,6 +401,8 @@ openai_model = config.get_value("OPENAI_MODEL")
 | `FINAL_OUTPUT_CONTAINER` | Output container name (default: silver) |
 | `PROMPT_FILE` | Prompt configuration filename (prompts.yaml) |
 | `AOAI_MULTI_MODAL` | Enable multi-modal processing (true/false) |
+
+Human review settings are listed in [human review](humanReview.md#settings-reference).
 
 ---
 
@@ -453,7 +492,7 @@ audio_extensions = ['wav', 'mp3', 'opus', 'ogg', 'flac', 'wma', 'aac', 'webm']
 
 ### Testing
 
-Use `test_client.ipynb` to test the HTTP trigger endpoint locally or against deployed function.
+Use `test_client.ipynb` to start the pipeline over `POST /api/client` locally or against the deployed app.
 
 ---
 
@@ -461,18 +500,20 @@ Use `test_client.ipynb` to test the HTTP trigger endpoint locally or against dep
 
 #### EventGrid Subscription Creation Fails
 
-**Symptom:** postDeploy script fails to create subscription
+**Symptom:** the postdeploy hook fails to create the subscription
 
 **Solutions:**
 1. Wait 2-3 minutes after deployment for function to initialize
-2. Re-run: `./scripts/postDeploy.ps1`
+2. Re-run the hook: `azd hooks run postdeploy`
 3. Check function app is running: Azure Portal > Function App > Functions
+4. If the hook reports another pipeline listener, follow
+   [troubleshooting](troubleShootingGuide.md)
 
 #### Function Cold Start Timeout
 
 **Symptom:** Webhook validation timeout during EventGrid subscription
 
-**Solution:** The postDeploy script includes warmup requests. If still failing, increase warmup iterations or use Dedicated hosting plan.
+**Solution:** Re-run `azd hooks run postdeploy` once the app has started, or use the Dedicated hosting plan.
 
 #### Missing blobs_extension Key
 
@@ -614,22 +655,18 @@ azd env set AZURE_VM_SIZE "$VM_SKU"
    - Falls back to `Microsoft.Web/serverFarms` for Dedicated plans
    - Added `functionAppHostPlan` parameter to the VNet module
 
-3. **functionAppHostPlan Default to FlexConsumption**
-   - Changed default from no value (prompted) to `'FlexConsumption'`
-   - Works on MCAP subscriptions where Dedicated plans are blocked by ANT quota restrictions
-
-4. **aoaiLocation Simplified**
+3. **aoaiLocation Simplified**
    - Removed the hardcoded `@allowed` list (was causing format mismatch between `eastus2` and `East US 2`)
    - Parameter accepts empty string; resolved via `var _aoaiLocation = !empty(aoaiLocation) ? aoaiLocation : location`
    - When `AOAI_LOCATION` is set: uses that value; when not set: azd passes `""` and Bicep falls back to `location`
    - This ensures the default always works correctly regardless of whether the env var is present
 
-5. **VM Size Configurable via Environment Variable**
+4. **VM Size Configurable via Environment Variable**
    - Added `AZURE_VM_SIZE` env var mapped to `vmSize` parameter
    - Wired through `main.parameters.json`, `deploy.sh`, and `deploy.ps1`
    - Default: `Standard_D8s_v5`
 
-6. **VM AntiMalware Extension Toggle**
+5. **VM AntiMalware Extension Toggle**
    - New `vmAntiMalware` parameter (default: `true`) with `AZURE_VM_ANTIMALWARE` env var
    - Set to `false` for network-isolated environments without outbound internet to prevent `VMAgentStatusCommunicationError`
 
@@ -677,9 +714,8 @@ azd env set AZURE_VM_SIZE "$VM_SKU"
 ### Scripts
 
 1. **postDeploy.ps1/sh**
-   - Creates EventGrid subscription after function deployment
-   - Includes function warmup to prevent webhook timeout
-   - Idempotent - checks for existing subscription
+   - Run `scripts/deployHooks.py deploy`: stamp `BUILD_COMMIT`, create or verify the Event Grid subscription, optionally evaluate
+   - Idempotent - an existing subscription to this app is kept
 
 2. **startLocal.ps1/sh**
    - Downloads function app settings for local development
@@ -695,6 +731,3 @@ azd env set AZURE_VM_SIZE "$VM_SKU"
 - [Event Grid Blob Storage Events](https://docs.microsoft.com/en-us/azure/event-grid/event-schema-blob-storage)
 - [Azure Verified Modules (AVM)](https://aka.ms/avm)
 
----
-
-*This document was generated based on the current state of the ADPF solution as of December 2024.*
