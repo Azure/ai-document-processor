@@ -282,3 +282,22 @@ def test_optional_page_on_and_off(api, monkeypatch):
     enabled = True
     result = asyncio.run(endpoint(request()))
     assert result.status_code == 200 and b'<html' in result.get_body()
+
+
+def test_get_review_returns_null_output_when_silver_was_never_written(api, monkeypatch):
+    from azure.core.exceptions import ResourceNotFoundError
+
+    class Missing:
+        def download_blob(self, **kwargs):
+            raise ResourceNotFoundError('BlobNotFound')
+
+    monkeypatch.setattr(api, 'blob_service_client', SimpleNamespace(get_blob_client=lambda container, path: Missing()))
+    record = {'id': 'case', 'status': 'needs_attention', 'failed_step': 'runDocIntel',
+              'silver_container': 'silver', 'silver_path': 'a/doc.pdf-output.json', 'history': []}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda _: record)
+    req = func.HttpRequest(method='GET', url='https://example.invalid/api/reviews/case',
+                           route_params={'id': 'case'}, body=b'')
+    result = asyncio.run(api.get_review.build().get_user_function()(req))
+    assert result.status_code == 200
+    body = json.loads(result.get_body())
+    assert body['model_output'] is None and body['status'] == 'needs_attention'

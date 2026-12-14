@@ -88,5 +88,10 @@ async function main() {
     await run("act(()=>show('B'))");
     assert.equal(buttons[0].disabled, true);
     assert.match(element('message').textContent, /B-command/);
+
+    records.C = {id: 'C', document_name: 'C.pdf', status: 'needs_attention', model_output: null, history: [], approvals: []};
+    await run("act(()=>show('C'))");
+    assert.equal(element('title').textContent, 'C.pdf — needs_attention', 'a case without model output still loads');
+    assert.equal(element('output').value, '');
 }
 main().catch(error => {console.error(error); process.exitCode = 1;});

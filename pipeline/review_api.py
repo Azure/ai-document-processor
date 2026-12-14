@@ -9,7 +9,7 @@ from urllib.parse import quote
 import azure.functions as func
 import azure.durable_functions as df
 from azure.core import MatchConditions
-from azure.core.exceptions import ResourceModifiedError
+from azure.core.exceptions import ResourceModifiedError, ResourceNotFoundError
 from pipelineUtils import review_store
 from pipelineUtils.blob_functions import blob_service_client
 from pipelineUtils.review_auth import authorize, authorize_rules, AuthorizationError, mode
@@ -69,9 +69,14 @@ async def get_review(req: func.HttpRequest):
     if not record:
         return response({'error': 'Review not found'}, 404)
     result = review_store.public_record(record)
+    result['model_output'] = None
     if record.get('silver_path'):
         blob = blob_service_client.get_blob_client(record.get('silver_container', 'silver'), record['silver_path'])
-        raw = await asyncio.to_thread(lambda: blob.download_blob().readall())
+        try:
+            raw = await asyncio.to_thread(lambda: blob.download_blob().readall())
+        except ResourceNotFoundError:
+            # A case that failed before writeToBlob has no model output yet.
+            return response(result)
         try:
             result['model_output'] = json.loads(raw)
         except (ValueError, UnicodeError):
