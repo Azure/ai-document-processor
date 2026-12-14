@@ -3,6 +3,7 @@ from copy import deepcopy
 from datetime import timedelta
 import hashlib
 import json
+import re
 from azure.durable_functions import RetryOptions
 from pipelineUtils.field_diff import corrections
 
@@ -98,10 +99,24 @@ def finish_case(context, ctl, status, command=None, **fields):
         context.set_custom_status({'status': status})
 
 
+def safe_error(error):
+    """One bounded line for reviewers: the exception and message, no traceback or paths."""
+    lines = [line.strip() for line in str(error).splitlines() if line.strip()]
+    # The Functions worker reports activity failures as 'Exception: <type>: <message>'.
+    line = next((line[len('Exception:'):].strip() for line in lines if line.startswith('Exception:')), None)
+    if line is None:
+        line = lines[0] if lines else ''
+        if isinstance(error, BaseException) and type(error) is not Exception:
+            line = f'{type(error).__name__}: {line}'.rstrip(': ')
+    line = re.sub(r'(?<![\w.])(?:[A-Za-z]:)?[\\/][^\s\'",]*', '<path>', line)
+    return line[:300] or type(error).__name__
+
+
 def wait_for_operator(context, ctl, name, error):
     due = context.current_utc_datetime + timedelta(hours=ctl['rules'].get('operator_wait_hours', 168))
+    # The Functions host logs the activity's full exception; the record gets a summary.
     yield from save(context, ctl, 'needs_attention', 'step_failed', failed_step=name,
-                    failure={'step': name, 'attempts': 5, 'error': str(error)[:1000]}, due=due.isoformat())
+                    failure={'step': name, 'attempts': 5, 'error': safe_error(error)}, due=due.isoformat())
     action = context.wait_for_external_event('ReviewRetry')
     while context.current_utc_datetime < due:
         cancelled(ctl)

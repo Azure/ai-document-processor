@@ -102,3 +102,11 @@ def test_previously_issued_rejected_cursor_is_a_client_error(monkeypatch, status
     cursor = base64.urlsafe_b64encode(b'previously-issued-token').decode()
     with pytest.raises(error_type):
         store.list_records(cursor=cursor)
+
+
+def test_public_record_summarizes_a_stored_traceback():
+    record = {'id': 'case', '_etag': 'x', 'failure': {'step': 'runDocIntel', 'attempts': 5,
+              'error': "Result: Failure\nException: KeyError: 'self'\nStack:   File \"/home/site/wwwroot/a.py\", line 1"}}
+    assert store.public_record(record) == {'id': 'case', 'failure': {
+        'step': 'runDocIntel', 'attempts': 5, 'error': "KeyError: 'self'"}}
+    assert 'Stack' in record['failure']['error']

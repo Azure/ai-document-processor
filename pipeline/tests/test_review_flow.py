@@ -273,6 +273,28 @@ def test_cancel_during_failed_release_still_cancels():
     assert [t.name for t in business(context)] == ['first', 'publish']
 
 
+WORKER_FAILURE = Exception(
+    "Function 'publish' failed with an unhandled exception. \n Microsoft.Azure.WebJobs.Host.FunctionInvocationException: "
+    "Exception while executing function: Functions.publish\n ---> RpcException: Result: Failure\n"
+    "Exception: KeyError: 'self'\nStack:   File \"/home/site/wwwroot/activities/publish.py\", line 74, in run\n"
+    "    raise KeyError('self')\n")
+
+
+def test_failed_step_records_a_short_error_without_traceback_or_paths():
+    context = Context({'publish': [WORKER_FAILURE]})
+    assert drive(context, [decision(), {'event': 'ReviewCancel'}]) == 'cancelled'
+    failure = next(r['failure'] for r in context.records if r['status'] == 'needs_attention')
+    assert failure == {'step': 'publish', 'attempts': 5, 'error': "KeyError: 'self'"}
+
+
+def test_failure_summary_is_bounded_and_drops_paths():
+    from pipelineUtils.review_flow import safe_error
+    assert safe_error(RuntimeError('ContainerNotFound')) == 'RuntimeError: ContainerNotFound'
+    text = safe_error(OSError("No such file: '/home/site/wwwroot/x.py' or C:\\temp\\y.txt\nTraceback (most recent call last):"))
+    assert text == "OSError: No such file: '<path>' or <path>"
+    assert len(safe_error(Exception('x' * 5000))) == 300
+
+
 def test_failed_release_retries_only_that_step():
     context = Context({'publish': [RuntimeError('ContainerNotFound'), {'published': True}]})
     assert drive(context, [decision(), {'event': 'ReviewRetry', 'body': {'actor': 'operator', 'command_id': 'retry'}}]) == 'completed'

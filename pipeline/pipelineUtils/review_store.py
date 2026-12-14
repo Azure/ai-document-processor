@@ -4,6 +4,7 @@ from functools import lru_cache
 from azure.core import MatchConditions
 from azure.cosmos import CosmosClient, exceptions
 from configuration import Configuration
+from pipelineUtils.review_flow import safe_error
 
 
 @lru_cache(maxsize=1)
@@ -40,7 +41,11 @@ def write_record(record):
 
 
 def public_record(record):
-    return {key: value for key, value in record.items() if not key.startswith('_')}
+    result = {key: value for key, value in record.items() if not key.startswith('_')}
+    if isinstance(result.get('failure'), dict) and result['failure'].get('error'):
+        # Records written before failures were summarized can hold a full traceback.
+        result['failure'] = {**result['failure'], 'error': safe_error(result['failure']['error'])}
+    return result
 
 
 def list_records(status='awaiting_review', limit=50, cursor=None):

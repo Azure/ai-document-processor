@@ -327,7 +327,10 @@ and command ID in either form.
 Each business activity gets five automatic attempts, with a five-second retry
 interval. This Python Durable SDK does not expose a backoff coefficient. After
 exhaustion, the case records the failed step and waits for retry, cancel or the
-operator deadline. Retry repeats only that step, preserving earlier activity
+operator deadline. The record's `failure` holds `step`, `attempts` and `error`;
+`error` is one line of at most 300 characters with the exception type and message,
+for example `KeyError: 'self'`, with file paths replaced by `<path>` and no stack
+trace. The full exception is in the function app's logs for the failed activity. Retry repeats only that step, preserving earlier activity
 results. The release activity never creates a missing container. Its stable blob
 path and overwrite semantics make a repeated release idempotent.
 
