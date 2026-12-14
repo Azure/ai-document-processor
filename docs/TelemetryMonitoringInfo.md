@@ -160,22 +160,17 @@ processing time window in Application Insights.
 
 ---
 
-## Quick Start for This Project
+## Quick start for Durable Functions Monitor
 
 ```powershell
-# 1. Get environment values
-cd c:\MyCode\ADPBase\ADPG-Durable\ai-document-processor
-azd env get-values | Select-String "STORAGE_ACCOUNT"
+# 1. From the repository root, find the Functions host storage account
+azd env get-value FUNCTION_STORAGE_ACCOUNT
 
-# 2. The function storage account is: stvkulfxjlgwhiqfunc
-# 3. Connect Durable Functions Monitor to this storage account
-# 4. Task Hub name = Function App name (if not customized in host.json)
+# 2. Connect Durable Functions Monitor to that storage account
+# 3. Task Hub name = Function App name (unless set by AzureFunctionsJobHost__extensions__durableTask__hubName)
 ```
 
-
-
-
-# Durable Functions Monitor - VS Code Setup Guide
+## Durable Functions Monitor - VS Code setup guide
 
 ## Overview
 
@@ -196,7 +191,7 @@ The **Durable Functions Monitor** is a VS Code extension that provides a UI to m
 1. Open the Durable Functions Monitor panel in VS Code (click the icon in the Activity Bar)
 2. Click **"Connect to Task Hub..."**
 3. Select your **Azure Subscription**
-4. Select your **Storage Account** (e.g., `stvkulfxjlgwhiqfunc`)
+4. Select your **Storage Account** (the `FUNCTION_STORAGE_ACCOUNT` output)
 5. Select the **Task Hub** name
 
 > **Note**: The Task Hub name defaults to your Function App name unless overridden in `host.json` under `extensions.durableTask.hubName`.

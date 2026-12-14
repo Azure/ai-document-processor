@@ -2,8 +2,7 @@
 
 The app uses Python 3.11. Runtime dependencies are pinned in
 `pipeline/requirements.txt`; test and lint tools live in
-`pipeline/requirements-dev.txt`. Existing runtime pins and their order are retained;
-transitive pins change only when the upgraded runtime requires a newer version.
+`pipeline/requirements-dev.txt`. Use Python 3.11 locally as well; CI tests on it.
 
 | Package | Target |
 | --- | --- |
@@ -33,9 +32,20 @@ CI installs these exact dependencies on Python 3.11 before running tests.
 The function-key-protected `GET /api/health` route returns the live `BUILD_COMMIT`,
 Python version and installed dependency versions. It returns 503 if a required
 package or build stamp is missing. It does not return application settings.
-Deployment validation must also check the installed versions and compare the
-golden evaluation with the baseline. A local installation failure is not evidence
-that the deployed version works.
+For example:
+
+```sh
+curl -sS -H "x-functions-key: <function key>" "$(azd env get-value PROCESSING_FUNCTION_URL)/api/health"
+```
+
+```json
+{"build_commit": "<40-character commit>", "python": "3.11.x",
+ "packages": {"openai": "3.65.0", "azure-functions": "1.26.0", "...": "..."}}
+```
+
+After upgrading dependencies, check these versions on the deployed app and run
+the [golden evaluation](evaluation.md); a local installation does not show what
+the deployed app runs. See [operations](operations.md#check-health-and-the-deployed-commit).
 
 The conversation-history container retains messages for 24 hours by default.
 That existing TTL limits storage but means the chat history is not a permanent
