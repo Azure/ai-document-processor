@@ -12,11 +12,6 @@ config = Configuration()
 
 BLOB_ENDPOINT=config.get_value("DATA_STORAGE_ENDPOINT")
 
-# if os.environ.get("AZURE_FUNCTIONS_ENVIRONMENT") == "Development":
-#     BLOB_ENDPOINT = os.getenv("AzureWebJobsStorage")
-
-token = config.credential.get_token("https://storage.azure.com/.default")
-
 blob_service_client = BlobServiceClient(account_url=BLOB_ENDPOINT, credential=config.credential)
 
 @dataclass

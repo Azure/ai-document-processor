@@ -1,4 +1,7 @@
 .github/* export-ignore
 
+* text=auto
+*.sh text eol=lf
+
 # PDF byte offsets must survive checkout unchanged.
 *.pdf binary

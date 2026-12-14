@@ -88,7 +88,7 @@ verification of released output.
 #### Deployment Options
  - functionAppHostPlan 
     - Select `Dedicated` - if you want to have a dedicated VM. This gives you a dedicated VM which enables simpler troubleshooting. 
-    - Select `FlexConsumption` if you want to have the function app scale based on the workload. The downsides of this is that you will nto be able to SSH into your deployed code base, and troubleshooting can be a bit more difficult. Also, you may experience cold starts. 
+    - Select `FlexConsumption` if you want to have the function app scale based on the workload. The downsides of this is that you will not be able to SSH into your deployed code base, and troubleshooting can be a bit more difficult. Also, you may experience cold starts.
  - Network isolation (See "Network Isolated Deployment" below for more details)
     - Select `false` if you want to deploy the function app on public IPs. This means all traffic will travel over the public internet. The endpoint can still be protected with authentication. This option is simpler and enables easy troubleshooting
     - Select `true` to deploy all resources on private endpoints behind a virtual network. This means all endpoints will not be exposed to the public internet, adding an additional layer of protection. Select this if policy or security consideration requires you to deploy on private endpoints.
@@ -101,7 +101,7 @@ This repository is intended to set up the scaffolding for an Azure OpenAI pipeli
 - `pipeline/function_app.py` - contains the standard logic for handling HTTP requests and invoking the pipeline leveraging [Azure Durable functions function chaining pattern](https://learn.microsoft.com/en-us/azure/azure-functions/durable/durable-functions-sequence?tabs=csharp). This file controls the high level orchestration logic for each step in the pipeline, while the logic for each step is contained within the `activities` directory
 - `pipeline/activities` - contains each of the steps in the pipeline
   - runDocIntel.py - runs an OCR job on the blob, returns a text string with the content
-  - callAiFoundry.py - retrieves prompt instructions and sends prompt instructions + text content from previous step to AzureOpenAI to generate a JSON output that extracts key content from the input blob
+  - callAiFoundry.py - retrieves prompt instructions and sends prompt instructions + text content from previous step to Azure OpenAI to generate a JSON output that extracts key content from the input blob
   - writeToBlob.py - writes the resulting JSON to blob storage to be consumed by a frontend UI or downloaded as a report
 
 The intent is for this base use case to be updated by the developer to meet the specific customer's use case.
@@ -121,15 +121,15 @@ Starting the function app locally helps you quickly troubleshoot issues and add 
 
 - Linux / WSL
   - Ensure Storage accounts enable shared key access (Azure Portal > Storage Account > Configuration). May need to refresh page to ensure update was effective
-  - Get Remote settings from the function app: `./scripts/startLocal.sh`\
-  - Check to ensure that Blob Connections strings are present in local.settings.json
-  - Start the venv and the function app locally `./scripts/startLocal.sh`
+  - Fetch remote settings, set up the virtual environment, and start the function app: `./scripts/startLocal.sh`
+  - Check to ensure that blob connection strings are present in `pipeline/local.settings.json`
+  - For quick restarts after setup, use `./scripts/startLocal.sh --skip-settings --skip-venv`
 
 - Windows / PWSH
   - Ensure Storage accounts enable shared key access (Azure Portal > Storage Account > Configuration). May need to refresh page to ensure update was effective
-  - Get Remote settings from the function app: `./scripts/startLocal.ps1`
-  - Check to ensure that Blob Connections strings are present in local.settings.json
-  - Start the venv and the function app locally `./scripts/startLocal.ps1`
+  - Fetch remote settings, set up the virtual environment, and start the function app: `./scripts/startLocal.ps1`
+  - Check to ensure that blob connection strings are present in `pipeline/local.settings.json`
+  - For quick restarts after setup, use `./scripts/startLocal.ps1 -SkipSettings -SkipVenv`
 
 ## Network Isolated Deployment (ZTA)
 Before provisioning, follow the [private deployment setup](docs/privateNetworking.md)

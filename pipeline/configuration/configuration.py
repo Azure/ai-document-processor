@@ -15,7 +15,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 azure_id_logger = logging.getLogger("azure.identity")
-azure_id_logger.setLevel(logging.DEBUG)
+azure_id_logger.setLevel(logging.WARNING)
 
 from tenacity import retry, wait_random_exponential, stop_after_attempt, RetryError
 
@@ -59,11 +59,12 @@ class Configuration:
             logger.info("Attempting APP_CONFIGURATION_URI for configuration.")
             logger.info(f"Using APP_CONFIGURATION_URI: {os.environ['APP_CONFIGURATION_URI']}")
             app_config_uri = os.environ['APP_CONFIGURATION_URI']
-            logger.info(f"Using endpoint: {app_config_uri} and credential: {self.credential} and key vault credenial: {self.credential}")
+            logger.info(f"Using endpoint: {app_config_uri}")
             self.config = load(endpoint=app_config_uri, credential=self.credential,key_vault_options=AzureAppConfigurationKeyVaultOptions(credential=self.credential))
         except Exception as e:
             try:
                 
+                logger.info("Using AZURE_APPCONFIG_CONNECTION_STRING for configuration.")
                 connection_string = os.environ["AZURE_APPCONFIG_CONNECTION_STRING"]
                 # Connect to Azure App Configuration using a connection string.
                 self.config = load(

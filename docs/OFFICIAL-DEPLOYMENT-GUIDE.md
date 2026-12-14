@@ -1,6 +1,6 @@
 # AI Document Processor (ADP) - Official Deployment Guide
 
-> **Last Updated:** December 2024  
+> **Last Updated:** July 2026
 > **Status:** Current and Official  
 > **Note:** This document supersedes previous troubleshooting guides and reflects the latest working implementation.
 
@@ -83,7 +83,7 @@ pipeline/
 │   ├── callFoundryMultiModal.py  # Multi-modal PDF/image processing
 │   ├── runDocIntel.py       # Document Intelligence OCR
 │   ├── speechToText.py      # Audio transcription
-│   ├── writeToBlob.py       # Output to blob storage
+│   └── writeToBlob.py       # Output to blob storage
 └── pipelineUtils/
     ├── azure_openai.py      # OpenAI client utilities
     ├── blob_functions.py    # Blob storage operations
@@ -423,16 +423,16 @@ audio_extensions = ['wav', 'mp3', 'opus', 'ogg', 'flac', 'wma', 'aac', 'webm']
 
 ### Setup
 
-1. **Get remote settings:**
+1. **Fetch remote settings and start the function app:**
    ```powershell
    ./scripts/startLocal.ps1
    ```
 
 2. **Verify `local.settings.json`** contains required connection strings
 
-3. **Start the function app:**
+3. **For quick restarts after setup, skip settings and dependency setup:**
    ```powershell
-   ./scripts/startLocal.ps1
+   ./scripts/startLocal.ps1 -SkipSettings -SkipVenv
    ```
 
 ### Local Settings Requirements
@@ -682,7 +682,8 @@ azd env set AZURE_VM_SIZE "$VM_SKU"
 
 2. **startLocal.ps1/sh**
    - Downloads function app settings for local development
-   - Automatically formats for `local.settings.json`
+   - Automatically formats `local.settings.json`
+   - Sets up the Python virtual environment and starts the Functions host
 
 ---
 
