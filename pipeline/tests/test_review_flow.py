@@ -225,6 +225,22 @@ def test_second_person_correction_requires_approval_of_new_revision():
     assert business(context)[-1].payload['value'] == {'total': 3}
 
 
+def test_pending_correction_is_recorded_for_the_next_approver():
+    context = Context()
+    assert drive(context, [decision('one', corrected_output={'total': 3}), decision('two')],
+                 {'approvals_required': 2, 'timeout_hours': 1}) == 'completed'
+    waiting = next(r for r in context.records if r['status'] == 'awaiting_review' and r['approvals'])
+    assert waiting['proposed_output'] == {'total': 3} and waiting['proposed_by'] == 'one'
+    assert business(context)[-1].payload['value'] == waiting['proposed_output']
+
+
+def test_correction_back_to_model_output_clears_the_proposal():
+    context = Context()
+    assert drive(context, [decision('one', corrected_output={'total': 3}), decision('two', corrected_output={'total': 1200}),
+                           decision('one')], {'approvals_required': 2, 'timeout_hours': 1}) == 'completed'
+    assert context.records[-1]['proposed_output'] is None and context.records[-1]['proposed_by'] is None
+
+
 def test_cancel_waiting_prevents_release():
     context = Context()
     assert drive(context, [{'event': 'ReviewCancel', 'body': {'actor': 'operator', 'command_id': 'cancel'}}]) == 'cancelled'

@@ -118,7 +118,11 @@ Follow `next_cursor` to obtain subsequent pages. If a saved cursor returns HTTP 
 the [Cosmos Python SDK](https://learn.microsoft.com/python/api/overview/azure/cosmos-readme)
 supports resumable cross-partition tokens for streamable queries, not `ORDER BY`.
 A case can be read at
-`GET /reviews/{id}`; its original model output is included. `GET /reviews/{id}/document`
+`GET /reviews/{id}`; its original model output is included as `model_output` (null if
+the case failed before writing it). When an approver has corrected the output and
+another approval is still required, `proposed_output` and `proposed_by` hold that
+correction; a later approval without `corrected_output` releases `proposed_output`,
+and the page shows it in place of the model output. `GET /reviews/{id}/document`
 downloads only the blob recorded for that case, with no SAS URL or arbitrary path
 parameter. The current Python response binding buffers the download and rejects
 documents larger than 50MB; it is not a streaming response.

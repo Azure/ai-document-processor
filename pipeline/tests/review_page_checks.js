@@ -11,11 +11,12 @@ function element(id) {
 const buttons = ['approve', 'reject', 'retry', 'cancel'].map(action => ({dataset: {action}, disabled: false}));
 const records = Object.fromEntries(['A', 'B'].map(id => [id, {id, document_name: id + '.pdf',
     status: 'awaiting_review', model_output: {}, history: [], approvals: []}]));
-const calls = [];
+const calls = [], posted = new Map();
 let handler;
 const context = vm.createContext({document: {getElementById: element,
     querySelectorAll: () => buttons, createElement: () => element('new-' + Math.random())},
     fetch: async (url, options) => {calls.push({url, method: options.method});
+        if (options.body) posted.set(url.split('/')[3], JSON.parse(options.body));
         return {ok: true, json: async () => handler(url, options)};},
     location: {search: ''}, URLSearchParams, setTimeout});
 handler = url => url.includes('?') ? {items: [], next_cursor: null} : records[url.split('/').pop()];
@@ -88,6 +89,16 @@ async function main() {
     await run("act(()=>show('B'))");
     assert.equal(buttons[0].disabled, true);
     assert.match(element('message').textContent, /B-command/);
+
+    records.D = {id: 'D', document_name: 'D.pdf', status: 'awaiting_review', model_output: {total: 1},
+        proposed_output: {total: 2}, proposed_by: 'one', history: [], approvals: [{actor: 'one'}], approvals_required: 2};
+    await run("act(()=>show('D'))");
+    assert.deepEqual(JSON.parse(element('output').value), {total: 2}, 'second approver sees the pending correction');
+    assert.match(element('outputLabel').textContent, /correction by one/);
+    await buttons[0].onclick();
+    const approval = calls.filter(call => call.method === 'POST').pop();
+    assert.equal(approval.url, '/api/reviews/D/decision');
+    assert.equal(posted.get('D').corrected_output, undefined, 'plain approve releases exactly what was shown');
 
     records.C = {id: 'C', document_name: 'C.pdf', status: 'needs_attention', model_output: null, history: [], approvals: []};
     await run("act(()=>show('C'))");

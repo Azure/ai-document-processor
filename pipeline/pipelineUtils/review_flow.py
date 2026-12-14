@@ -197,6 +197,10 @@ def review_gate(context, ctl, output, reasons):
         if candidate != proposed and ctl['record']['approvals']:
             # Both people must approve the same content revision.
             ctl['record']['approvals'] = []
+        if candidate != proposed:
+            # Later approvers must see the content their approval would release.
+            ctl['record']['proposed_output'], ctl['record']['proposed_by'] = (
+                (None, None) if candidate == output else (candidate, actor))
         proposed = candidate
         ctl['record']['corrections'] = corrections(output, proposed)
         ctl['record']['approvals'].append({'actor': actor, 'utc': context.current_utc_datetime.isoformat(),
