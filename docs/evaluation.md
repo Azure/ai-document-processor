@@ -7,7 +7,7 @@ reason; see [Tiers](#tiers). A high sample score checks the mechanism; it does
 not estimate accuracy on customer documents. Keep customer examples and exported
 documents in private storage or a private fork.
 
-Install Python 3.11 or later and Node.js. The review-page test runs JavaScript
+Install Python 3.11 (the version the function app runs and CI uses) and Node.js. The review-page test runs JavaScript
 with the `node` executable. On Linux, install PowerShell 7 (`pwsh`) to run
 the VM installer tests too. Pytest skips those tests if PowerShell is unavailable.
 From the repository root, install the Python development dependencies and run
@@ -54,6 +54,15 @@ CLI sessions, whose token command does not accept an explicit tenant argument.
 Set `BUILD_COMMIT` on the function app at deployment; the eval reads it from Azure.
 The model name comes from `OPENAI_MODEL` on the app, or its live App Configuration
 key when no app override is set. Evaluation never infers either value from the checkout.
+
+These values are all in the azd environment. To load them into the shell, use
+`set -a; eval "$(azd env get-values)"; set +a` in Bash, or in PowerShell:
+
+```powershell
+azd env get-values | ForEach-Object {
+  if ($_ -match '^([^=]+)="?(.*?)"?$') { Set-Item "env:$($Matches[1])" $Matches[2] }
+}
+```
 
 ```sh
 python scripts/evalGolden.py --report eval-reports/current.json
@@ -238,14 +247,15 @@ git stamps `unknown`; the hook warns but still creates the subscription.
 An existing subscription does not skip the evaluation. Set
 `BRONZE_EVENT_SUBSCRIPTION_NAME` to the existing name when adopting a deployment;
 the hook refuses to add a competing subscription to a topic that already has one.
-The default check is off. Exit 1 means the completed score failed; exit 2 means a
+The default check is off. The hook writes its report to
+`eval-reports/post-deploy.json`, replacing the previous deployment's report; copy
+it elsewhere to keep it. Exit 1 means the completed score failed; exit 2 means a
 check could not run. Neither rolls back code already deployed. For a low score,
 set review mode to `always` while investigating and deliberately publish that rules
 file. The hook never weakens the prompt or changes review rules to obtain a pass.
 
 All subprocesses have closed input and bounded timeouts. `DEPLOY_HOOK_TIMEOUT_SECONDS`
-defaults to 1800 and cannot exceed 3600. Use your environment's approved identity
-wrapper when invoking hooks or SDK scripts. A function key or token stays in an
+defaults to 1800 and cannot exceed 3600. A function key or token stays in an
 environment variable; do not put it in a command line or URL.
 
 The postdeploy hook uses azd's `interactive: true` console binding on Windows and
@@ -264,7 +274,23 @@ This is a fallback for interrupted checks, not proof of immediate cleanup.
 
 Set `REVIEW_URL` to the function's `/api` URL and exactly one of `FUNCTION_KEY` or
 `REVIEW_ACCESS_TOKEN`. The CLI identity must have blob read permission in the
-explicit storage account. Export requires read access to the review API.
+explicit storage account. Export requires read access to the review API. In
+PowerShell:
+
+```powershell
+$env:REVIEW_URL = (azd env get-value PROCESSING_FUNCTION_URL) + '/api'
+$env:FUNCTION_KEY = az functionapp keys list -g (azd env get-value AZURE_RESOURCE_GROUP) -n (azd env get-value PROCESSING_FUNCTION_APP_NAME) --query functionKeys.default -o tsv
+```
+
+In Bash:
+
+```sh
+export REVIEW_URL="$(azd env get-value PROCESSING_FUNCTION_URL)/api"
+export FUNCTION_KEY="$(az functionapp keys list -g "$(azd env get-value AZURE_RESOURCE_GROUP)" -n "$(azd env get-value PROCESSING_FUNCTION_APP_NAME)" --query functionKeys.default -o tsv)"
+```
+
+In Entra mode, set `REVIEW_ACCESS_TOKEN` instead; see
+[human review](humanReview.md#test-only-an-approver-token-without-a-browser).
 
 ```sh
 python scripts/exportReviewedCases.py --output reviewed-candidates --timeout-seconds 600
