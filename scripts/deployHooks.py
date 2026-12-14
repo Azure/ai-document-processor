@@ -144,12 +144,28 @@ def subscription_target(subscription, values):
     return 'other'
 
 
+def build_commit(command):
+    """Return the checkout commit, marked when it cannot identify the packaged code."""
+    try:
+        commit = command.run(['git', 'rev-parse', 'HEAD']).strip()
+        dirty = bool(command.run(['git', 'status', '--porcelain', '--untracked-files=no']).strip())
+    except (FileNotFoundError, RuntimeError):
+        commit, dirty = '', False
+    if not re.fullmatch('[0-9a-f]{40}', commit):
+        print('Warning: no git commit found; stamping BUILD_COMMIT=unknown', file=sys.stderr, flush=True)
+        return 'unknown'
+    if dirty:
+        print('Warning: checkout has uncommitted changes; stamping BUILD_COMMIT=' + commit + '-dirty',
+              file=sys.stderr, flush=True)
+        return commit + '-dirty'
+    return commit
+
+
 def deploy(command, values, evaluate=None):
     app, group = values['PROCESSING_FUNCTION_APP_NAME'], values['AZURE_RESOURCE_GROUP']
     source = check_ingestion(command, values)
-    commit = command.run(['git', 'rev-parse', 'HEAD']).strip()
-    if not re.fullmatch('[0-9a-f]{40}', commit) or command.run(['git', 'status', '--porcelain', '--untracked-files=no']).strip():
-        raise ValueError('Deploy from a clean committed checkout to stamp BUILD_COMMIT')
+    # The stamp is informational; never block the Event Grid subscription on git state.
+    commit = build_commit(command)
     azure(command, values, ['functionapp', 'config', 'appsettings', 'set', '-g', group, '-n', app,
                            '--settings', 'BUILD_COMMIT=' + commit], secret=True)
     stamp = azure(command, values, ['functionapp', 'config', 'appsettings', 'list', '-g', group, '-n', app,

@@ -86,6 +86,8 @@ azd deploy --no-prompt
 
 Run these from a clean committed checkout. After code deployment, the hook stamps
 `BUILD_COMMIT`, reads it back, verifies the Event Grid subscription, then evaluates.
+Uncommitted changes stamp the commit with a `-dirty` suffix, and a checkout without
+git stamps `unknown`; the hook warns but still creates the subscription.
 An existing subscription does not skip the evaluation. Set
 `BRONZE_EVENT_SUBSCRIPTION_NAME` to the existing name when adopting a deployment;
 the hook refuses to add a competing subscription to a topic that already has one.

@@ -445,3 +445,30 @@ def test_flex_private_timer_deploy_stamps_and_evaluates_without_eventgrid():
     command = HookCommands(plan='FlexConsumption', source='PrivateTimerScan', isolated=True, existing=False)
     assert deploy(command, VALUES, lambda _: 7) == 7
     assert not any('put' in words or 'keys' in words for words, _ in command.calls)
+
+
+@pytest.mark.parametrize('git, expected', [
+    ({'status': ' M data/prompts.yaml'}, 'a' * 40 + '-dirty'),
+    ({'missing': True}, 'unknown'),
+    ({'rev': 'fatal: not a git repository'}, 'unknown'),
+])
+def test_dirty_or_missing_checkout_still_creates_the_subscription(git, expected, capsys):
+    class GitState(HookCommands):
+        def run(self, words, secret=False):
+            if words[0] == 'git':
+                self.calls.append((words, secret))
+                if git.get('missing'):
+                    raise FileNotFoundError('git')
+                return git.get('rev', 'a' * 40) if words[1] == 'rev-parse' else git.get('status', '')
+            if words[1:5] == ['functionapp', 'config', 'appsettings', 'list'] and 'BUILD_COMMIT' in words[words.index('--query') + 1]:
+                self.calls.append((words, secret))
+                return json.dumps(expected)
+            return super().run(words, secret=secret)
+
+    command = GitState(existing=False)
+    assert deploy(command, VALUES, lambda _: 0) == 0
+    assert any('BUILD_COMMIT=' + expected in words for words, _ in command.calls)
+    assert any(words[1] == 'rest' and 'put' in words for words, _ in command.calls)
+    output = capsys.readouterr()
+    assert 'Event Grid subscription created' in output.out
+    assert 'Warning' in output.err and expected in output.err
