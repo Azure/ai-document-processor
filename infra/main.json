@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "560106671441434999"
+      "templateHash": "13048638783922023312"
     }
   },
   "definitions": {
@@ -4068,7 +4068,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "12968839703044261270"
+              "templateHash": "3499866576181258408"
             }
           },
           "parameters": {
@@ -4246,7 +4246,8 @@
                 "locations": "[variables('locations')]",
                 "databaseAccountOfferType": "Standard",
                 "enableAutomaticFailover": "[parameters('systemManagedFailover')]",
-                "publicNetworkAccess": "[parameters('publicNetworkAccess')]"
+                "publicNetworkAccess": "[parameters('publicNetworkAccess')]",
+                "enableAnalyticalStorage": true
               }
             },
             {
@@ -4277,6 +4278,7 @@
                     ],
                     "kind": "Hash"
                   },
+                  "analyticalStorageTtl": "[parameters('analyticalStoreTTL')]",
                   "indexingPolicy": {
                     "indexingMode": "consistent",
                     "includedPaths": [
@@ -4311,6 +4313,7 @@
                     ],
                     "kind": "Hash"
                   },
+                  "analyticalStorageTtl": "[parameters('analyticalStoreTTL')]",
                   "indexingPolicy": {
                     "indexingMode": "none",
                     "automatic": false

@@ -118,6 +118,26 @@ def test_private_endpoint_writes_on_each_storage_account_are_serial(module, acco
         assert dependency in endpoints[after]['dependsOn']
 
 
+def test_cosmos_keeps_analytical_storage_for_in_place_upgrades():
+    # Analytical storage cannot be turned off on an existing account.
+    def walk(node):
+        if isinstance(node, dict):
+            yield node
+            for value in node.values():
+                yield from walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from walk(value)
+
+    compiled = json.loads((Path(__file__).resolve().parents[2] / 'infra/main.json').read_bytes())
+    resources = [node for node in walk(compiled) if isinstance(node.get('type'), str) and 'properties' in node]
+    accounts = [r for r in resources if r['type'] == 'Microsoft.DocumentDB/databaseAccounts']
+    assert accounts and all(a['properties'].get('enableAnalyticalStorage') is True for a in accounts)
+    with_ttl = [c for c in resources if c['type'] == 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers'
+                and 'analyticalStorageTtl' in c['properties'].get('resource', {})]
+    assert len(with_ttl) == 2
+
+
 @pytest.mark.parametrize('exit_code', [0, 1, 2])
 @pytest.mark.parametrize('existing', [True, False])
 def test_each_deploy_runs_eval_and_preserves_its_exit_status(existing, exit_code):
