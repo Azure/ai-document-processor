@@ -230,15 +230,21 @@ def deploy(command, values, evaluate=None):
         return 0
     if evaluate:
         return evaluate(values)
+    return evaluate_deployment(command, values, group, app)
+
+
+def evaluate_deployment(command, values, group, app):
     try:
         import evalGolden
     except ImportError as error:
         raise RuntimeError('Install pipeline/requirements-dev.txt in the hook Python environment') from error
+    # EVAL_TIERS (for example core) limits the deploy-time check; unset runs every tier.
+    tiers = ['--tiers', values['EVAL_TIERS']] if values.get('EVAL_TIERS') else []
     args = evalGolden.parser().parse_args([
         '--tenant', values['AZURE_TENANT_ID'], '--subscription', values['AZURE_SUBSCRIPTION_ID'],
         '--storage', values['AZURE_STORAGE_ACCOUNT'], '--resource-group', group, '--app', app,
         '--timeout-seconds', str(max(1, min(900, command.deadline - time.monotonic()))),
-        '--report', 'eval-reports/post-deploy.json'])
+        '--report', 'eval-reports/post-deploy.json', *tiers])
     return evalGolden.run_eval(args)
 
 

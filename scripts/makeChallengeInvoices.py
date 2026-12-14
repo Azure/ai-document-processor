@@ -777,6 +777,12 @@ def create(folder):
     return inventory
 
 
+def content(path):
+    """File bytes; JSON line endings are normalised because Git may convert them on checkout."""
+    data = path.read_bytes()
+    return data.replace(b'\r\n', b'\n') if path.suffix == '.json' else data
+
+
 def check(folder):
     """Regenerate into a temporary folder and list files that differ from the committed set."""
     with tempfile.TemporaryDirectory(prefix='challenge-') as directory:
@@ -785,7 +791,7 @@ def check(folder):
         names = {p.name for p in fresh.iterdir()} | {p.name for p in folder.glob('ch-*')} | {'cases.json'}
         return sorted(name for name in names
                       if not (folder / name).exists() or not (fresh / name).exists()
-                      or (folder / name).read_bytes() != (fresh / name).read_bytes())
+                      or content(folder / name) != content(fresh / name))
 
 
 if __name__ == '__main__':

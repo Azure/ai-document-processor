@@ -14,7 +14,9 @@ import uuid
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pipeline'))
-from pipelineUtils.field_diff import score_documents  # noqa: E402
+from pipelineUtils.field_diff import score_tiers  # noqa: E402
+
+DOCUMENT_TYPES = ('.pdf', '.png', '.jpg', '.jpeg', '.docx')
 
 
 def cli_json(arguments):
@@ -73,6 +75,97 @@ def delete_eval_input(delete):
             time.sleep(1)
 
 
+def select_tiers(config, requested=None):
+    """Return the tiers to run, in configuration order. The default is every tier."""
+    available = ['core', *config.get('tiers', {})]
+    if not requested:
+        return available
+    names = [name.strip() for name in requested.split(',') if name.strip()]
+    unknown = sorted(set(names) - set(available))
+    if unknown or not names:
+        raise ValueError(f"Unknown evaluation tiers {unknown or requested!r}; available: {', '.join(available)}")
+    return [name for name in available if name in names]
+
+
+def tier_folder(golden, config, tier):
+    return golden if tier == 'core' else golden / config['tiers'][tier]['folder']
+
+
+def golden_documents(golden, config, tiers):
+    """Return {tier: {document name: (path, expected answer)}} and documents without answers."""
+    found, skipped, names = {}, [], set()
+    for tier in tiers:
+        documents = {}
+        for document in sorted(tier_folder(golden, config, tier).iterdir()):
+            if not document.is_file() or document.suffix.lower() not in DOCUMENT_TYPES:
+                continue
+            answer = document.with_suffix('.expected.json')
+            if not answer.exists():
+                skipped.append(str(document))
+                continue
+            if document.name in names:
+                raise ValueError(f'Golden document name {document.name} is used by more than one tier')
+            names.add(document.name)
+            documents[document.name] = (document, json.loads(answer.read_text(encoding='utf-8')))
+        found[tier] = documents
+    if not names:
+        raise ValueError('No golden documents with expected answers')
+    return found, skipped
+
+
+def describe_golden(golden, config, tiers):
+    """Hashes of every frozen file in the selected tiers, plus each tier's case inventory."""
+    hashes, cases = {}, {}
+    for tier in tiers:
+        folder = tier_folder(golden, config, tier)
+        for path in sorted(folder.iterdir()):
+            if path.is_file():
+                hashes[path.relative_to(golden).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+        inventory = folder / ('hard-cases.json' if tier == 'core' else 'cases.json')
+        if inventory.exists():
+            cases[tier] = json.loads(inventory.read_text(encoding='utf-8'))
+    return {'tiers_run': tiers, 'golden_sha256': hashes, 'hard_cases': cases.get('core', []), 'tier_cases': cases}
+
+
+def score_golden(golden, actual, config):
+    return score_tiers({tier: {name: answer for name, (_, answer) in documents.items()}
+                        for tier, documents in golden.items()}, actual, config)
+
+
+def compare_reports(scores, earlier):
+    """Field deltas against an earlier report, overall and for each tier both reports ran."""
+    def delta(now, before):
+        return {field: {'score_delta': values['score'] - before.get(field, {}).get('score', 0),
+                        'extra_wrong': (values['total'] - values['right']) - (
+                            before.get(field, {}).get('total', 0) - before.get(field, {}).get('right', 0))}
+                for field, values in now.items()}
+    earlier_tiers = earlier.get('tiers') or {'core': earlier}
+    return {'comparison': delta(scores['per_field'], earlier.get('per_field', {})),
+            'tier_comparison': {tier: delta(result['per_field'], earlier_tiers[tier].get('per_field', {}))
+                                for tier, result in scores['tiers'].items() if tier in earlier_tiers}}
+
+
+def print_scores(scores):
+    """Per tier: field scores, documents with wrong fields, then a verdict naming what failed."""
+    for tier, result in scores['tiers'].items():
+        for field, values in result['per_field'].items():
+            minimum = f", min {values['min']:.2f}" if 'min' in values else ''
+            print(f"[{tier}] {field}: {values['right']}/{values['total']} ({values['score']:.4f}{minimum})", flush=True)
+        for name, document in scores['documents'].items():
+            wrong = [field['field'] for field in document['fields'] if not field['right']]
+            if wrong and document.get('tier') == tier:
+                print(f'[{tier}] {name}: wrong fields: {", ".join(wrong)}', flush=True)
+        verdict = 'passed' if result['passed'] else 'FAILED: ' + '; '.join(result['failures'])
+        print(f"[{tier}] {result['right']}/{result['total']} ({result['score']:.4f}), "
+              f"pass mark {result['pass_mark']:.2f}: {verdict}", flush=True)
+    summary = '; '.join(f"{tier} {result['score']:.4f} {'passed' if result['passed'] else 'FAILED'}"
+                        for tier, result in scores['tiers'].items())
+    print(f"Overall: {scores['score']:.4f}; {summary}; passed={scores['passed']}", flush=True)
+    if not scores['passed']:
+        print('Regressed: ' + '; '.join(scores['failures']), flush=True)
+        print('Accuracy check failed after deployment; this is not a rollback. Set review mode to always until investigated.')
+
+
 def run_eval(args):
     # An explicit tenant and CLI credential prevent a local corporate credential fallback.
     from azure.core.exceptions import ResourceNotFoundError
@@ -94,25 +187,16 @@ def run_eval(args):
               'build_commit': live['BUILD_COMMIT'], 'model': live['OPENAI_MODEL'],
               'resource_group': args.resource_group, 'function_app': args.app, 'storage': args.storage,
               'status': 'running', 'outputs': {}, 'skipped': [], 'cleanup': []}
-    report['golden_sha256'] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-                               for path in sorted(args.golden.iterdir()) if path.is_file()}
-    hard_cases = args.golden / 'hard-cases.json'
-    report['hard_cases'] = json.loads(hard_cases.read_text(encoding='utf-8')) if hard_cases.exists() else []
+    tiers = select_tiers(config, getattr(args, 'tiers', None))
+    golden, skipped = golden_documents(args.golden, config, tiers)
+    report.update(describe_golden(args.golden, config, tiers), skipped=skipped)
     expected, inputs, candidates, cleanup = {}, {}, {}, []
-    for document in sorted(args.golden.glob('*')):
-        if document.suffix.lower() not in ('.pdf', '.png', '.jpg', '.jpeg', '.docx'):
-            continue
-        answer = document.with_suffix('.expected.json')
-        if not answer.exists():
-            report['skipped'].append(str(document))
-            continue
-        expected[document.name] = json.loads(answer.read_text(encoding='utf-8'))
+    for document, answer in (value for documents in golden.values() for value in documents.values()):
+        expected[document.name] = answer
         unique_name = f'{run_id}-{document.name}'
         inputs[document.name] = (document, prefix + unique_name)
         candidates[document.name] = [prefix + unique_name + '-output.json',
                                      Path(unique_name).stem + '-output.json']
-    if not expected:
-        raise ValueError('No golden documents with expected answers')
     prompt = storage.get_blob_client('prompts', 'prompts.yaml').download_blob().readall()
     report['prompt_sha256'] = hashlib.sha256(prompt).hexdigest()
     timeout = args.timeout_seconds if args.timeout_seconds is not None else config.get('timeout_minutes', 15) * 60
@@ -157,25 +241,12 @@ def run_eval(args):
             # No accuracy score is published for an incomplete run.
             print('INCOMPLETE: outputs not received: ' + ', '.join(sorted(pending)), flush=True)
             return 2
-        scores = score_documents(expected, actual, config)
+        scores = score_golden(golden, actual, config)
         report.update(scores, status='complete', exit_code=0 if scores['passed'] else 1)
-        for field, values in scores['per_field'].items():
-            print(f"{field}: {values['right']}/{values['total']} ({values['score']:.4f})", flush=True)
-        for name, result in scores['documents'].items():
-            wrong = [field['field'] for field in result['fields'] if not field['right']]
-            if wrong:
-                print(f'{name}: wrong fields: {", ".join(wrong)}', flush=True)
         if args.compare:
-            earlier = json.loads(args.compare.read_text(encoding='utf-8'))
-            report['comparison'] = {field: {'score_delta': values['score'] - earlier['per_field'].get(field, {}).get('score', 0),
-                                           'extra_wrong': (values['total'] - values['right']) - (
-                                               earlier['per_field'].get(field, {}).get('total', 0) -
-                                               earlier['per_field'].get(field, {}).get('right', 0))}
-                                    for field, values in scores['per_field'].items()}
-            print(json.dumps(report['comparison'], indent=2), flush=True)
-        print(f"Overall: {scores['score']:.4f}; passed={scores['passed']}", flush=True)
-        if not scores['passed']:
-            print('Accuracy check failed after deployment; this is not a rollback. Set review mode to always until investigated.')
+            report.update(compare_reports(scores, json.loads(args.compare.read_text(encoding='utf-8'))))
+            print(json.dumps(report['tier_comparison'], indent=2), flush=True)
+        print_scores(scores)
         return report['exit_code']
     except Exception as error:
         report.update(status='error', error=f'{type(error).__name__}: {error}', exit_code=2)
@@ -211,6 +282,8 @@ def parser():
     result.add_argument('--compare', type=Path)
     result.add_argument('--prompt', type=Path, help='Run-specific prompt; never replaces the live prompt')
     result.add_argument('--timeout-seconds', type=float)
+    result.add_argument('--tiers', default=os.getenv('EVAL_TIERS'),
+                        help='Comma-separated tiers to run, for example core or core,challenge; default all')
     result.add_argument('--transport', choices=['sdk', 'cli'], default='sdk',
                         help='Explicit storage client; both use the checked Azure CLI identity')
     result.add_argument('--tenant', default=os.getenv('AZURE_TENANT_ID'))

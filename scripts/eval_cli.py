@@ -10,7 +10,8 @@ import time
 import uuid
 
 import yaml
-from evalGolden import delete_eval_input, live_build, make_credential, save_report, score_documents
+from evalGolden import (compare_reports, delete_eval_input, describe_golden, golden_documents, live_build,
+                        make_credential, print_scores, save_report, score_golden, select_tiers)
 
 
 def output_candidates(run_id, name):
@@ -37,11 +38,10 @@ def run_eval(args):
               'build_commit': live['BUILD_COMMIT'], 'model': live['OPENAI_MODEL'],
               'resource_group': args.resource_group, 'function_app': args.app, 'storage': args.storage,
               'transport': 'azure-cli', 'status': 'running', 'outputs': {}, 'skipped': [],
-              'cleanup': [], 'commands': [], 'inputs': [], 'exit_code': 2,
-              'golden_sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                                for p in sorted(args.golden.iterdir()) if p.is_file()}}
-    inventory = args.golden/'hard-cases.json'
-    report['hard_cases'] = json.loads(inventory.read_text()) if inventory.exists() else []
+              'cleanup': [], 'commands': [], 'inputs': [], 'exit_code': 2}
+    tiers = select_tiers(config, getattr(args, 'tiers', None))
+    golden, skipped = golden_documents(args.golden, config, tiers)
+    report.update(describe_golden(args.golden, config, tiers), skipped=skipped)
 
     def command(*words):
         cmd = [shutil.which('az') or 'az', 'storage', 'blob', *words,
@@ -65,19 +65,11 @@ def run_eval(args):
         upload, downloaded = temporary/'upload', temporary/'download'
         upload.mkdir()
         downloaded.mkdir()
-        for doc in sorted(args.golden.iterdir()):
-            if doc.suffix.lower() not in ('.pdf', '.png', '.jpg', '.jpeg', '.docx'):
-                continue
-            answer = doc.with_suffix('.expected.json')
-            if not answer.exists():
-                report['skipped'].append(str(doc))
-                continue
-            expected[doc.name] = json.loads(answer.read_text(encoding='utf-8'))
+        for doc, answer in (value for documents in golden.values() for value in documents.values()):
+            expected[doc.name] = answer
             unique = run_id + '-' + doc.name
             shutil.copyfile(doc, upload/unique)
             report['inputs'].append({'document': doc.name, 'blob': prefix+unique})
-        if not expected:
-            raise ValueError('No golden documents with expected answers')
         submitted = False
         try:
             command('download', '-c', 'prompts', '-n', 'prompts.yaml', '--file', str(temporary/'live.yaml'), '--no-progress')
@@ -117,25 +109,12 @@ def run_eval(args):
                 report.update(status='incomplete', pending=sorted(pending), exit_code=2)
                 print('INCOMPLETE: ' + ', '.join(sorted(pending)), flush=True)
             else:
-                scores = score_documents(expected, actual, config)
+                scores = score_golden(golden, actual, config)
                 report.update(scores, status='complete', exit_code=0 if scores['passed'] else 1)
-                for field, values in scores['per_field'].items():
-                    print(f"{field}: {values['right']}/{values['total']} ({values['score']:.4f})", flush=True)
-                for name, value in scores['documents'].items():
-                    wrong = [f['field'] for f in value['fields'] if not f['right']]
-                    if wrong:
-                        print(name + ': wrong fields: ' + ', '.join(wrong), flush=True)
                 if args.compare:
-                    prior = json.loads(args.compare.read_text())
-                    report['comparison'] = {field: {
-                        'score_delta': v['score']-prior['per_field'].get(field, {}).get('score', 0),
-                        'extra_wrong': v['total']-v['right']-(prior['per_field'].get(field, {}).get('total', 0)
-                                                           -prior['per_field'].get(field, {}).get('right', 0))}
-                        for field, v in scores['per_field'].items()}
-                    print(json.dumps(report['comparison'], indent=2), flush=True)
-                print(f"Overall: {scores['score']:.4f}; passed={scores['passed']}", flush=True)
-                if not scores['passed']:
-                    print('Accuracy check failed after deployment; this is not a rollback. Set review mode to always until investigated.')
+                    report.update(compare_reports(scores, json.loads(args.compare.read_text())))
+                    print(json.dumps(report['tier_comparison'], indent=2), flush=True)
+                print_scores(scores)
         except Exception as error:
             report.update(status='error', exit_code=2, error=f'{type(error).__name__}: {error}')
             raise
