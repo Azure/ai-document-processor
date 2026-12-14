@@ -383,3 +383,71 @@ def test_windows_sharing_error_preserves_approval_intent(journal, waiting_case, 
     journal.approve(client, waiting_case)
     assert attempts >= 2
     client.request.assert_called_once()
+
+
+def load_args(tmp_path, **extra):
+    return SimpleNamespace(journal=tmp_path / "load.json", until_waiting=True, workers=1,
+                           timeout_seconds=60, storage="data", url="https://unit.invalid/api",
+                           app="app", resource_group="group", subscription="sub", tenant="tenant", **extra)
+
+
+def test_count_option_sets_the_reserved_documents_and_resume_reads_it(tmp_path, monkeypatch):
+    args = load_args(tmp_path, count=2)
+    store = Mock()
+    store.get_blob_client.return_value.download_blob.return_value.readall.return_value = (
+        b"review: {mode: always, approvals_required: 1}")
+    api = SimpleNamespace(deadline=reviewLoadTest.time.monotonic() + 60, session=Mock())
+    monkeypatch.setattr(reviewLoadTest, "clients", lambda args: (api, store))
+    monkeypatch.setattr(reviewLoadTest, "azure", lambda *args: [
+        {"name": "BUILD_COMMIT", "value": "abc"}, {"name": "HUMAN_REVIEW_ENABLED", "value": "true"}])
+    records = []
+    def upload(journal, storage, index, name):
+        identifier = recovery.case_id(name, str(index))
+        journal.report["uploads"][name] = {"etag": str(index), "case_id": identifier}
+        records.append({"id": identifier, "document_name": name, "status": "awaiting_review"})
+    monkeypatch.setattr(recovery.Journal, "upload", upload)
+    monkeypatch.setattr(reviewLoadTest, "run_records", lambda api, prefix: records)
+    assert reviewLoadTest.run(args) == 0
+    saved = json.loads(args.journal.read_text())
+    assert saved["count"] == 2 and len(saved["names"]) == 2 and len(saved["case_ids"]) == 2
+    resumed = load_args(tmp_path, count=None, resume=True)
+    assert reviewLoadTest.run(resumed) == 0, 'resume without --count uses the journal count'
+    with pytest.raises(ValueError, match='count cannot be resumed'):
+        reviewLoadTest.run(load_args(tmp_path, count=3, resume=True))
+
+
+@pytest.mark.parametrize("count", [0, -1, reviewLoadTest.MAX_COUNT + 1])
+def test_count_option_is_bounded(tmp_path, count):
+    with pytest.raises(ValueError, match='Document count'):
+        reviewLoadTest.run(load_args(tmp_path, count=count))
+    assert not (tmp_path / "load.json").exists()
+
+
+def test_reconcile_histories_records_counts_in_the_journal(tmp_path, capsys):
+    run_id = 'load-0123456789ab'
+    names = recovery.expected_names(run_id, 2)
+    uploads = {name: {'etag': f'etag-{index}', 'case_id': recovery.case_id(name, f'etag-{index}')}
+               for index, name in enumerate(names)}
+    report = {'schema': 2, 'run_id': run_id, 'count': 2, 'names': names, 'uploads': uploads,
+              'url': 'https://unit.invalid/api', 'function_app': 'app', 'resource_group': 'group', 'subscription': 'sub'}
+    args = load_args(tmp_path, reconcile_histories=True)
+    args.journal.write_text(json.dumps(report))
+
+    def read(identifier):
+        name, upload = next((n, u) for n, u in uploads.items() if u['case_id'] == identifier)
+        events = [{'EventType': 'ExecutionStarted'}, {'EventType': 'ExecutionCompleted'}]
+        if name == names[0]:
+            events.insert(1, {'EventType': 'TaskFailed', 'FunctionName': 'updateReview'})
+        return 200, {'instanceId': identifier, 'runtimeStatus': 'Completed', 'historyEvents': events,
+                     'input': {'container': 'bronze', 'name': name, 'source_etag': upload['etag']}}
+
+    assert reviewLoadTest.reconcile_histories(args, read) == 0
+    saved = json.loads(args.journal.read_text())
+    assert saved['record_write_failed_attempts'] == 1 and saved['record_write_affected_cases'] == 1
+    assert saved['history_reconciliation']['unresolved_history_names'] == []
+    assert len(list((tmp_path / 'load-histories').glob('*.json'))) == 2
+    assert reviewLoadTest.reconcile_histories(args, lambda identifier: (404, {})) == 1
+    assert json.loads(args.journal.read_text())['record_write_failed_attempts'] is None
+    args.app = 'other'
+    with pytest.raises(ValueError, match='function_app'):
+        reviewLoadTest.reconcile_histories(args, read)

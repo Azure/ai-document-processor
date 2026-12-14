@@ -832,12 +832,14 @@ a real reviewer using the browser page or for a multi-day waiting test.
 
 For load testing, set review mode to `always`, one approval, an expiry of at least
 two hours, and release to `gold`. Confirm the live worker has these settings before
-starting. The test does not change them for you. It uploads exactly 3,000 synthetic
-invoices, verifies distinct case coverage across API pages, approves with a bounded
-worker pool and checks 3,000 gold metadata case IDs. It records time to all waiting,
-list response time, time to approve all and cases that needed attention.
+starting. The test does not change them for you. It uploads `--count` synthetic
+invoices (1 through 10,000; default 3,000), verifies distinct case coverage across
+API pages, approves with a bounded worker pool and checks one gold metadata case ID
+per document. It records time to all waiting, list response time, time to approve
+all and cases that needed attention. Start with a small run to check the setup:
 
 ```sh
+python scripts/reviewLoadTest.py --app APP --resource-group GROUP --count 20 --workers 4 --timeout-seconds 1800 --journal eval-reports/load-20.json
 python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --timeout-seconds 3600 --journal eval-reports/load.json
 ```
 
@@ -851,7 +853,8 @@ the original case IDs. This checkpoint submits zero decisions. Continue with
 An existing journal prevents starting a second run. After interruption, retain
 the journal, input directory and receipt directory together. Continue that same
 run with the same target arguments and `--resume`; each segment is bounded to at
-most 3,600 seconds.
+most 3,600 seconds. A resumed run uses the count recorded in the journal; a
+different `--count` is refused.
 
 ```sh
 python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --timeout-seconds 3600 --journal eval-reports/load.json --resume
@@ -871,12 +874,22 @@ outcomes are counted separately. A 202 alone is not completion; final case statu
 and gold metadata still have to reconcile. The report includes `decisions_recorded`
 after confirming one distinct, matching approval in the history and votes of each
 completed case. Timings include time between segments. The tool leaves synthetic
-files for inspection and does not purge unrelated data or reduce the
-3,000-document count.
+files for inspection and does not purge unrelated data.
 
 API coverage cannot detect a failed review-record write before the first record
 exists. The journal therefore leaves record-write failure counts unknown until
 the source ETags and derived instance IDs are reconciled with complete Durable
-histories. To report them, keep those histories and the telemetry for the run's
-file prefix, and count failed `updateReview` attempts, distinct affected cases,
-other failed activities and unreadable or missing state separately.
+histories. After the run finishes, reconcile them with the same target arguments:
+
+```sh
+python scripts/reviewLoadTest.py --app APP --resource-group GROUP --journal eval-reports/load.json --reconcile-histories
+```
+
+This reads each journal case's Durable history with the task-hub key, saves it in
+a folder next to the journal (`load-histories/` for `load.json`), and writes
+`history_reconciliation` to the journal: failed `updateReview` attempts, distinct
+affected cases, other failed activity attempts, failed instances and any history
+that was missing, unreadable or still running. It uploads and approves nothing.
+`record_write_failed_attempts` and `record_write_affected_cases` stay `null` and
+the command exits 1 while any history is unresolved; run it again once those
+instances finish. Keep the saved histories and the run's telemetry with the journal.
