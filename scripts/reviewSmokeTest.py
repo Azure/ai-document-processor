@@ -9,6 +9,8 @@ import requests
 from deployHooks import Commands, azure
 from reviewTestSupport import parser, clients, save, utc, bounded_wait
 
+STOP_OBSERVATION_SECONDS = 300
+
 
 def run(args):
     if args.report.exists():
@@ -62,8 +64,26 @@ def run(args):
         report['build_commit'] = azure(command, values, ['functionapp', 'config', 'appsettings', 'list',
             '-g', args.resource_group, '-n', args.app, '--query', "[?name=='BUILD_COMMIT'].value | [0]"])
         if args.check == 'restart':
-            effect('restart app', lambda: azure(command, values, ['functionapp', 'restart',
+            # 'az functionapp restart' can leave a Flex Consumption worker running, so stop,
+            # observe the stop (a stopped app answers 403), then start.
+            effect('stop app', lambda: azure(command, values, ['functionapp', 'stop',
                 '-g', args.resource_group, '-n', args.app]))
+            stopped_by = min(api.deadline, time.monotonic() + STOP_OBSERVATION_SECONDS)
+            while True:
+                try:
+                    if api.request('GET', 'reviews/' + args.case).status_code == 403:
+                        report['stop_observed_utc'] = utc()
+                        save(args.report, report)
+                        break
+                except requests.RequestException:
+                    pass
+                if time.monotonic() >= stopped_by:
+                    break
+                time.sleep(min(3, max(0, stopped_by - time.monotonic())))
+            effect('start app', lambda: azure(command, values, ['functionapp', 'start',
+                '-g', args.resource_group, '-n', args.app]))
+            if 'stop_observed_utc' not in report:
+                raise RuntimeError('The app was not observed stopping; the restart was not verified')
             # Readiness is read-only and bounded. Never resend a mutation on HTTP uncertainty.
             while True:
                 try:

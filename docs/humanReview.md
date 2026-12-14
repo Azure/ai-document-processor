@@ -817,8 +817,13 @@ Reports retain the before/after record, command times, HTTP status and live buil
 setting and complete command receipts. A pending 202 is followed by bounded GETs
 until its command ID appears in history before a dependent check proceeds. This
 does not test immediate duplicate-409 behavior while the first receipt is pending.
-The restart check restarts the function app between submitting and confirming an
-approval, and writes a unique comment on that approval. If reading the POST
+The restart check stops the function app with `az functionapp stop`, waits up to
+five minutes until the case read returns 403 (a stopped app's response), starts it
+with `az functionapp start`, and waits until the case reads normally again before
+submitting an approval with a unique comment. It uses stop and start because
+`az functionapp restart` can report success while a Flex Consumption worker keeps
+running. If the stop is never observed, the check starts the app and fails without
+submitting the approval. If reading the POST
 response times out, the report retains the timeout and the tool reads the case
 until the original deadline. It can finish when the completed case has one
 approval, the history comment and command ID match that approval, and the gold
