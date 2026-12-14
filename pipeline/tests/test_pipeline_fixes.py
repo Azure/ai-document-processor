@@ -457,3 +457,63 @@ def test_private_flex_indexes_one_timer_and_no_blob_listener(runtime):
     triggers = [b for name, b in bindings if name == 'scan_private_bronze' and b['type'] == 'timerTrigger']
     assert len(triggers) == 1 and triggers[0]['schedule'] == '0 * * * * *' and triggers[0]['useMonitor']
     assert not any(b['type'] == 'blobTrigger' for _, b in bindings)
+
+
+class SpeechResponse:
+    def __init__(self, status, body):
+        self.status_code, self.body = status, body
+
+    def json(self):
+        return self.body
+
+
+def speech_module(runtime, monkeypatch, responses):
+    module = runtime.modules['activities.speechToText']
+
+    class Config:
+        credential = SimpleNamespace(get_token=lambda *args: SimpleNamespace(token='synthetic-token'))
+
+        def get_value(self, key, default=None):
+            return 'https://speech.invalid/'
+
+    calls = []
+
+    def call(method):
+        def send(url, **kwargs):
+            calls.append((method, url))
+            return responses.pop(0)
+        return send
+
+    monkeypatch.setattr(module, 'Configuration', Config)
+    monkeypatch.setattr(module.requests, 'post', call('POST'))
+    monkeypatch.setattr(module.requests, 'get', call('GET'))
+    monkeypatch.setattr(module.time, 'sleep', lambda seconds: None)
+    return module.run.build().get_user_function(), calls
+
+
+def test_speech_submission_error_is_logged_and_raised_clearly(runtime, monkeypatch, caplog):
+    run, calls = speech_module(runtime, monkeypatch, [SpeechResponse(401, {'error': {
+        'code': 'PermissionDenied', 'message': 'Principal does not have access'}})])
+    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError, match='submission failed: HTTP 401 PermissionDenied'):
+        run({'name': 'hello.wav', 'container': 'bronze', 'uri': 'https://data.invalid/bronze/hello.wav'})
+    assert calls == [('POST', 'https://speech.invalid/speechtotext/transcriptions:submit?api-version=2025-10-15')]
+    assert 'Principal does not have access' in caplog.text
+
+
+def test_failed_transcription_reports_the_service_error(runtime, monkeypatch, caplog):
+    run, _ = speech_module(runtime, monkeypatch, [
+        SpeechResponse(201, {'self': 'https://speech.invalid/t/1'}),
+        SpeechResponse(200, {'status': 'Failed', 'properties': {'error': {
+            'code': 'InvalidData', 'message': 'Failed to download the audio'}}})])
+    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError, match='InvalidData: Failed to download the audio'):
+        run({'name': 'hello.wav', 'container': 'bronze', 'uri': 'https://data.invalid/bronze/hello.wav'})
+
+
+def test_successful_transcription_reads_the_transcription_file(runtime, monkeypatch):
+    run, _ = speech_module(runtime, monkeypatch, [
+        SpeechResponse(201, {'self': 'https://speech.invalid/t/1'}),
+        SpeechResponse(200, {'status': 'Succeeded', 'links': {'files': 'https://speech.invalid/t/1/files'}}),
+        SpeechResponse(200, {'values': [{'kind': 'TranscriptionReport', 'links': {'contentUrl': 'https://r'}},
+                                        {'kind': 'Transcription', 'links': {'contentUrl': 'https://c'}}]}),
+        SpeechResponse(200, {'combinedRecognizedPhrases': [{'display': 'Hello world.'}]})])
+    assert run({'name': 'hello.wav', 'container': 'bronze', 'uri': 'https://data.invalid/bronze/hello.wav'}) == 'Hello world.'
