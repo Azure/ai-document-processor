@@ -17,9 +17,10 @@ def test_wrapper_prefers_python3_when_python_is_absent(wrapper, tmp_path):
     fake = tmp_path / 'python3'
     fake.write_text('#!/bin/sh\necho "python3 ran $1"\n', encoding='utf-8')
     fake.chmod(0o755)
-    env = {'PATH': f'{tmp_path}{os.pathsep}{Path(dirname).parent}{os.pathsep}{Path(bash).parent}'}
-    if shutil.which('python', path=env['PATH']):
-        pytest.skip('python is on the system path')
+    # Expose only the fake python3 and dirname, so a system python cannot be found.
+    (tmp_path / 'dirname').symlink_to(dirname)
+    env = {'PATH': str(tmp_path)}
+    assert not shutil.which('python', path=env['PATH'])
     result = subprocess.run([bash, str(SCRIPTS / wrapper), 'preprovision'], env=env,
                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
