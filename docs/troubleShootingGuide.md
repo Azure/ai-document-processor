@@ -1,23 +1,180 @@
-# Common Issues
+# Troubleshooting
 
-1. Azure functions don't show up in portal
-- Description: azd deploy executes successfully in the terminal, but the functions are not found in the Azure portal
-Troubleshooting Steps
-- The issue could be that your function is unable to authenticate to the default blob storage account
-- Check the log stream - are there any authorization issues?
-- Check the networking of the Storage account - is public access is enabled?
-- Check environment vars, is the storage account named correclty?
-- Ensure that you are not deploying a local.settings.json with your function package
-- Check to ensure that your function app's managed identity has Storage Blob Data Contributor, Storage Queue Data Contributor, and Storage Tables Data Contributor role (Check in Azure portal under IAM)
+See also [operations](operations.md) for health checks, stuck documents and key
+rotation, and the [deployment guide](OFFICIAL-DEPLOYMENT-GUIDE.md#troubleshooting)
+for quota and Event Grid deployment problems.
 
-2. 
-E.g. 
-"2025-08-08T21:03:05Z   [Warning]   Error response [991829f9-8ce5-415f-a7e5-5d26086b4183] 404 The specified queue does not exist. (00.1s)
-Server:Windows-Azure-Queue/1.0 Microsoft-HTTPAPI/2.0
-x-ms-request-id:9e809390-f003-0052-78a7-08c575000000
-x-ms-client-request-id:991829f9-8ce5-415f-a7e5-5d26086b4183
-x-ms-version:2025-05-05
-x-ms-error-code:QueueNotFound
-Date:Fri, 08 Aug 2025 21:03:05 GMT
-Content-Length:217
-Content-Type:application/xml"
+## Deployment
+
+### Functions don't show up in the portal
+
+`azd deploy` succeeds, but no functions appear in the portal and `/api/health`
+returns 404.
+
+- Check the log stream and Application Insights exceptions for start-up errors.
+- On a private installation, check that the App Configuration seed completed; the
+  app cannot load its functions without it. See
+  [private networking](privateNetworking.md#private-app-configuration-initialization),
+  then restart the app.
+- Check that the app can reach the Functions host storage account (network access
+  and private DNS), and that its managed identity has Storage Blob Data Contributor,
+  Storage Queue Data Contributor and Storage Table Data Contributor on it.
+- Do not deploy a `local.settings.json` with the function package.
+- Run the app locally (see the [README](../README.md#start-the-function-locally))
+  to rule out version or `ModuleNotFoundError` problems.
+
+### "Required deployment environment outputs are missing"
+
+The deployment hooks read `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
+`AZURE_RESOURCE_GROUP`, `PROCESSING_FUNCTION_APP_NAME`, `AZURE_STORAGE_ACCOUNT` and
+`BRONZE_SYSTEM_TOPIC_NAME` from the azd environment. List them with
+`azd env get-values`. Set any missing input with `azd env set`, most often
+`azd env set AZURE_TENANT_ID <tenant-id>`. The others are deployment outputs: run
+`azd provision` again, or for a deployment made with Azure CLI import them as shown
+in [private networking](privateNetworking.md). Then re-run the hook with
+`azd hooks run <hook name>`.
+
+### "Active CLI identity differs from the selected environment"
+
+The Azure CLI account does not match the azd environment's tenant and subscription.
+Run `az login --tenant <tenant-id>` and `az account set --subscription <subscription-id>`
+with the values from `azd env get-values`, then run the command again.
+"Environment identity differs from the calling process" means `AZURE_TENANT_ID` or
+`AZURE_SUBSCRIPTION_ID` in your shell differs from the azd environment; clear or
+correct the shell variable.
+
+### "Install pipeline/requirements-dev.txt in the hook Python environment"
+
+The hooks run with `PYTHON` if set, otherwise `python` on `PATH`. Install the
+development requirements into that interpreter; see
+[evaluation](evaluation.md#check-every-deployment).
+
+### Provisioning refuses the ingestion settings
+
+The preprovision and predeploy hooks, and the app at start-up, check
+`FUNCTION_APP_HOST_PLAN`, `AZURE_NETWORK_ISOLATION` and `BLOB_TRIGGER_SOURCE`:
+
+| Message | Fix |
+| --- | --- |
+| Private automatic blob ingestion requires Dedicated with LogsAndContainerScan or FlexConsumption with PrivateTimerScan | With network isolation, Event Grid cannot reach the app. Set `BLOB_TRIGGER_SOURCE` to `LogsAndContainerScan` (Dedicated) or `PrivateTimerScan` (Flex Consumption) |
+| FlexConsumption does not support polling blob triggers | Use `PrivateTimerScan` with Flex Consumption |
+| PrivateTimerScan requires private FlexConsumption hosting | Use it only with `FlexConsumption` and `AZURE_NETWORK_ISOLATION=true` |
+| BLOB_TRIGGER_SOURCE must be EventGrid, LogsAndContainerScan or PrivateTimerScan | Correct the spelling |
+
+### "Dedicated hosting requires live Always On=true"
+
+Dedicated hosting needs Always On so that triggers keep running. The template sets
+it; the hook does not change it. Something else, such as a policy or automation,
+turned it off. Turn it back on with
+`az functionapp config set -g <group> -n <app> --always-on true`, find what changed
+it, and re-run the hook.
+
+### Event Grid subscription errors in the postdeploy hook
+
+- "Another pipeline Event Grid listener exists": another subscription on the bronze
+  system topic already delivers to a pipeline app. Delete the one that is no longer
+  wanted, or set `BRONZE_EVENT_SUBSCRIPTION_NAME` to the existing subscription's name.
+- "Existing Event Grid pipeline destination or duplicate differs" or "is not
+  Succeeded": inspect the subscription in the portal (system topic, **Event
+  Subscriptions**), delete it if it is wrong, and run `azd hooks run postdeploy`.
+- "Polling must be the sole pipeline bronze listener": a private installation still
+  has an Event Grid subscription to the app. Delete it and re-run the hook.
+- "Blob extension key is not ready": the app has not finished starting. Wait a
+  few minutes and re-run the hook.
+
+The hook never deletes a subscription. Subscriptions that deliver elsewhere, such
+as security tooling, are left alone.
+
+### Cosmos DB analytical storage error on upgrade
+
+Installations created from the earlier template have analytical storage enabled on
+the Cosmos DB account. Azure cannot disable analytical storage on an existing
+account, and the current template leaves it off by default, so provisioning an
+upgrade can fail on the Cosmos DB account. Before upgrading such an installation,
+run `azd env set COSMOS_ANALYTICAL_STORAGE true` so the template matches the
+account. See the [upgrade notes](../CHANGELOG.md#upgrade-notes).
+
+### Setting a Key Vault reference on Windows
+
+Key Vault references contain parentheses, for example
+`@Microsoft.KeyVault(SecretUri=...)`, which Windows command processing can break
+when passed to `az functionapp config appsettings set --settings`. Put the settings
+in a file and pass the file instead:
+
+```json
+[{ "name": "REVIEW_NOTIFY_URL", "value": "@Microsoft.KeyVault(SecretUri=https://<vault>.vault.azure.net/secrets/<name>)", "slotSetting": false }]
+```
+
+```sh
+az functionapp config appsettings set -g <group> -n <app> --settings @settings.json
+```
+
+Prefer setting `REVIEW_NOTIFY_SECRET_URI` or `REVIEW_AUTH_SECRET_URI` with
+`azd env set` and running `azd provision`, which avoids the problem.
+
+### Jump VM bootstrap failed
+
+The bootstrap logs are on the VM in
+`C:\WindowsAzure\Logs\CMFAI_CustomScriptExtension.txt` and
+`C:\WindowsAzure\Logs\adp-bootstrap-*`. Its checkout is
+`C:\github\ai-document-processor`. For package-feed failures, follow the recovery
+steps in [private networking](privateNetworking.md).
+
+### "Operation cannot be completed without additional quota"
+
+Request quota for the named SKU, or choose another region. See the quota
+prerequisites in the [README](../README.md#pre-requisites).
+
+## Runtime
+
+### "The specified queue does not exist" (QueueNotFound) warnings
+
+The Functions runtime and the Durable Functions extension check for their storage
+queues before creating them, so HTTP 404 `QueueNotFound` warnings are expected at
+start-up and after a task hub is created. They need no action if processing works.
+If documents are not processed and the warnings repeat, check that the app's
+managed identity has Storage Queue Data Contributor on the Functions host storage
+account and that the account is reachable.
+
+### A document did not produce output
+
+See [find stuck or failed documents](operations.md#find-stuck-or-failed-documents).
+
+## Human review
+
+### Review API returns 401, 403 or 409
+
+- **401**: no credential. In key mode, send the function key in the
+  `x-functions-key` header. In Entra mode, send `Authorization: Bearer <token>` for
+  `api://<review application client ID>`, or sign in to the page first.
+- **403**: signed in, but without the required role. Assign `Review.Approver` or
+  `Review.Operator` (and any per-rule `approver_role`) and get a new token or sign
+  in again. See [Entra identity and roles](humanReview.md#entra-identity-and-roles).
+- **409** "This case is no longer awaiting review": the case was already decided,
+  cancelled, expired or is processing. Read it with `GET /reviews/{id}`.
+- **409** "This identity has already approved this case": a second approval must
+  come from a different identity.
+- **409** on retry: retry is available only for cases in `needs_attention`.
+
+### Signed-in callers are rejected before the review API
+
+If App Service Authentication logs a client-application denial, the calling
+application is not allowed. Set `REVIEW_AUTH_ALLOWED_CLIENT_IDS` to the callers'
+client IDs and run `azd provision`. The calling application also needs a service
+principal in the tenant. See [Entra identity and roles](humanReview.md#entra-identity-and-roles).
+
+### Browser sign-in stopped working after about a month
+
+The client secret created by `setupReviewAuth.py --vault` expires after 30 days.
+See [renew the browser sign-in secret](humanReview.md#renew-the-browser-sign-in-secret).
+
+## Evaluation
+
+### Evaluation exits with code 2
+
+Exit code 1 means the evaluation ran and the scores failed the thresholds. Exit
+code 2 means it could not finish: the report's `status` is `incomplete` (some
+documents did not finish before the timeout, listed under `pending`) or `error`
+(see `error`, including cleanup failures). Read the report, by default
+`eval-reports/post-deploy.json` for the postdeploy hook. Raise the timeout for
+polling ingestion, which can take several minutes to start each document.
