@@ -1,3 +1,3 @@
 #!/usr/bin/env bash
 set -euo pipefail
-exec "${PYTHON:-python}" "$(dirname "$0")/deployHooks.py" "$1"
+exec "${PYTHON:-$(command -v python3 || command -v python || echo python3)}" "$(dirname "$0")/deployHooks.py" "$1"
