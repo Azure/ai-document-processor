@@ -21,6 +21,16 @@
   instance ID. It no longer includes the Durable status and management URLs,
   because those carry a key that can raise review decisions directly. Key mode
   and review-off deployments are unchanged.
+- New Cosmos DB accounts are created without analytical storage, because Azure no
+  longer accepts enabling it when an account is created. If your account was
+  created earlier with analytical storage, run
+  `azd env set COSMOS_ANALYTICAL_STORAGE true` before redeploying so the template
+  keeps matching the account (analytical storage cannot be turned off on an
+  existing account).
+
+Fresh installations no longer fail when creating the Cosmos DB account.
+The template enables analytical storage only when `cosmosAnalyticalStorage`
+(`COSMOS_ANALYTICAL_STORAGE`) is true; the default is false.
 
 Approval callers can supply a stable command ID. The load client records it
 before submission, reconciles ambiguous responses with case history and counts

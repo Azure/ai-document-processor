@@ -118,24 +118,75 @@ def test_private_endpoint_writes_on_each_storage_account_are_serial(module, acco
         assert dependency in endpoints[after]['dependsOn']
 
 
-def test_cosmos_keeps_analytical_storage_for_in_place_upgrades():
-    # Analytical storage cannot be turned off on an existing account.
-    def walk(node):
-        if isinstance(node, dict):
-            yield node
-            for value in node.values():
-                yield from walk(value)
-        elif isinstance(node, list):
-            for value in node:
-                yield from walk(value)
+def arm_value(expression, parameters):
+    """Evaluate the small ARM expression subset the Cosmos module compiles to."""
+    tokens = re.findall(r"'(?:[^']|'')*'|-?\d+|\w+|[()\[\],.]", expression[1:-1])
+    position = 0
 
+    def take():
+        nonlocal position
+        position += 1
+        return tokens[position - 1]
+
+    def term():
+        token = take()
+        if token.startswith("'"):
+            value = token[1:-1].replace("''", "'")
+        elif re.fullmatch(r'-?\d+', token):
+            value = int(token)
+        else:
+            assert take() == '('
+            args = []
+            while tokens[position] != ')':
+                args.append(term())
+                if tokens[position] == ',':
+                    take()
+            take()
+            value = {'createObject': lambda *a: dict(zip(a[::2], a[1::2])), 'createArray': lambda *a: list(a),
+                     'shallowMerge': lambda items: {k: v for item in items for k, v in item.items()},
+                     'if': lambda c, a, b: a if c else b, 'true': lambda: True, 'false': lambda: False,
+                     'parameters': lambda name: parameters[name],
+                     'variables': lambda name: {'variable': name}}[token](*args)
+        while position < len(tokens) and tokens[position] == '[':
+            take()
+            term()
+            assert take() == ']'
+            value = 'indexed'
+        return value
+
+    return term()
+
+
+def cosmos_resources(enabled):
     compiled = json.loads((Path(__file__).resolve().parents[2] / 'infra/main.json').read_bytes())
-    resources = [node for node in walk(compiled) if isinstance(node.get('type'), str) and 'properties' in node]
-    accounts = [r for r in resources if r['type'] == 'Microsoft.DocumentDB/databaseAccounts']
-    assert accounts and all(a['properties'].get('enableAnalyticalStorage') is True for a in accounts)
-    with_ttl = [c for c in resources if c['type'] == 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers'
-                and 'analyticalStorageTtl' in c['properties'].get('resource', {})]
-    assert len(with_ttl) == 2
+    module = compiled['resources']['cosmos']['properties']
+    template = module['template']
+    parameters = {name: spec.get('defaultValue') for name, spec in template['parameters'].items()}
+    parameters.update(analyticalStorage=enabled, conversationContainerName='conversations',
+                      datasourcesContainerName='datasources', publicNetworkAccess='Enabled', systemManagedFailover=True)
+    resources = template['resources'].values() if isinstance(template['resources'], dict) else template['resources']
+    account = next(r for r in resources if r['type'] == 'Microsoft.DocumentDB/databaseAccounts' and 'properties' in r)
+    containers = [r['properties']['resource'] for r in resources
+                  if r['type'] == 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers']
+    return module, arm_value(account['properties'], parameters), [arm_value(c, parameters) for c in containers]
+
+
+def test_cosmos_analytical_storage_is_off_by_default():
+    root = Path(__file__).resolve().parents[2]
+    module, account, containers = cosmos_resources(False)
+    assert module['parameters']['analyticalStorage']['value'] == "[parameters('cosmosAnalyticalStorage')]"
+    assert json.loads((root / 'infra/main.json').read_bytes())['parameters']['cosmosAnalyticalStorage']['defaultValue'] is False
+    assert json.loads((root / 'infra/main.parameters.json').read_text())['parameters']['cosmosAnalyticalStorage'] == {
+        'value': '${COSMOS_ANALYTICAL_STORAGE=false}'}
+    # Azure rejects enabling analytical storage when it creates an account.
+    assert 'enableAnalyticalStorage' not in account
+    assert len(containers) == 2 and not any('analyticalStorageTtl' in c for c in containers)
+
+
+def test_cosmos_analytical_storage_opt_in_matches_upstream_values():
+    _, account, containers = cosmos_resources(True)
+    assert account['enableAnalyticalStorage'] is True
+    assert [c['analyticalStorageTtl'] for c in containers] == [-1, -1]
 
 
 @pytest.mark.parametrize('exit_code', [0, 1, 2])

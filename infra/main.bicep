@@ -187,6 +187,9 @@ param preserveFlexIntegration bool = false
 @description('Enable storage account key access for local development. Should be false in production.')
 param allowStorageKeyAccess bool = false
 
+@description('Keep Cosmos DB analytical storage for an account created with it. New accounts cannot enable it at creation.')
+param cosmosAnalyticalStorage bool = false
+
 @allowed(['B1', 'B2', 'S1', 'S2', 'S3', 'P1v2', 'P2v2', 'P3v2', 'FC1'])
 param functionAppSKU string = (functionAppHostPlan == 'FlexConsumption') ? 'FC1' : 'S2'
 
@@ -687,6 +690,7 @@ module cosmos './modules/db/cosmos.bicep' = {
     existingCosmosDbResourceGroupName: _azureReuseConfig.?existingCosmosDbResourceGroupName
     keyVaultName: keyVault.outputs.name
     publicNetworkAccess: _networkIsolation?'Disabled':'Enabled'
+    analyticalStorage: cosmosAnalyticalStorage
   }
 }
 

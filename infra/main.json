@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "13048638783922023312"
+      "templateHash": "10217656581955570018"
     }
   },
   "definitions": {
@@ -408,6 +408,13 @@
       "defaultValue": false,
       "metadata": {
         "description": "Enable storage account key access for local development. Should be false in production."
+      }
+    },
+    "cosmosAnalyticalStorage": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Keep Cosmos DB analytical storage for an account created with it. New accounts cannot enable it at creation."
       }
     },
     "functionAppSKU": {
@@ -4059,7 +4066,10 @@
           "keyVaultName": {
             "value": "[reference('keyVault').outputs.name.value]"
           },
-          "publicNetworkAccess": "[if(variables('_networkIsolation'), createObject('value', 'Disabled'), createObject('value', 'Enabled'))]"
+          "publicNetworkAccess": "[if(variables('_networkIsolation'), createObject('value', 'Disabled'), createObject('value', 'Enabled'))]",
+          "analyticalStorage": {
+            "value": "[parameters('cosmosAnalyticalStorage')]"
+          }
         },
         "template": {
           "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
@@ -4068,7 +4078,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "3499866576181258408"
+              "templateHash": "136910521469578266"
             }
           },
           "parameters": {
@@ -4187,6 +4197,13 @@
                 "description": "Maximum autoscale throughput for the container"
               }
             },
+            "analyticalStorage": {
+              "type": "bool",
+              "defaultValue": false,
+              "metadata": {
+                "description": "Keep analytical storage on an account created with it. Azure rejects enabling it at account creation."
+              }
+            },
             "analyticalStoreTTL": {
               "type": "int",
               "defaultValue": -1,
@@ -4241,14 +4258,7 @@
               "kind": "GlobalDocumentDB",
               "location": "[parameters('location')]",
               "tags": "[parameters('tags')]",
-              "properties": {
-                "consistencyPolicy": "[variables('consistencyPolicy')[parameters('defaultConsistencyLevel')]]",
-                "locations": "[variables('locations')]",
-                "databaseAccountOfferType": "Standard",
-                "enableAutomaticFailover": "[parameters('systemManagedFailover')]",
-                "publicNetworkAccess": "[parameters('publicNetworkAccess')]",
-                "enableAnalyticalStorage": true
-              }
+              "properties": "[shallowMerge(createArray(createObject('consistencyPolicy', variables('consistencyPolicy')[parameters('defaultConsistencyLevel')], 'locations', variables('locations'), 'databaseAccountOfferType', 'Standard', 'enableAutomaticFailover', parameters('systemManagedFailover'), 'publicNetworkAccess', parameters('publicNetworkAccess')), if(parameters('analyticalStorage'), createObject('enableAnalyticalStorage', true()), createObject())))]"
             },
             {
               "condition": "[and(not(parameters('cosmosDbReuse')), parameters('deployCosmosDb'))]",
@@ -4270,25 +4280,7 @@
               "apiVersion": "2024-12-01-preview",
               "name": "[format('{0}/{1}/{2}', toLower(parameters('accountName')), parameters('databaseName'), parameters('conversationContainerName'))]",
               "properties": {
-                "resource": {
-                  "id": "[parameters('conversationContainerName')]",
-                  "partitionKey": {
-                    "paths": [
-                      "/id"
-                    ],
-                    "kind": "Hash"
-                  },
-                  "analyticalStorageTtl": "[parameters('analyticalStoreTTL')]",
-                  "indexingPolicy": {
-                    "indexingMode": "consistent",
-                    "includedPaths": [
-                      {
-                        "path": "/*"
-                      }
-                    ]
-                  },
-                  "defaultTtl": 86400
-                },
+                "resource": "[shallowMerge(createArray(createObject('id', parameters('conversationContainerName'), 'partitionKey', createObject('paths', createArray('/id'), 'kind', 'Hash')), if(parameters('analyticalStorage'), createObject('analyticalStorageTtl', parameters('analyticalStoreTTL')), createObject()), createObject('indexingPolicy', createObject('indexingMode', 'consistent', 'includedPaths', createArray(createObject('path', '/*'))), 'defaultTtl', 86400)))]",
                 "options": {
                   "autoscaleSettings": {
                     "maxThroughput": "[parameters('autoscaleMaxThroughput')]"
@@ -4305,20 +4297,7 @@
               "apiVersion": "2024-12-01-preview",
               "name": "[format('{0}/{1}/{2}', toLower(parameters('accountName')), parameters('databaseName'), parameters('datasourcesContainerName'))]",
               "properties": {
-                "resource": {
-                  "id": "[parameters('datasourcesContainerName')]",
-                  "partitionKey": {
-                    "paths": [
-                      "/id"
-                    ],
-                    "kind": "Hash"
-                  },
-                  "analyticalStorageTtl": "[parameters('analyticalStoreTTL')]",
-                  "indexingPolicy": {
-                    "indexingMode": "none",
-                    "automatic": false
-                  }
-                },
+                "resource": "[shallowMerge(createArray(createObject('id', parameters('datasourcesContainerName'), 'partitionKey', createObject('paths', createArray('/id'), 'kind', 'Hash')), if(parameters('analyticalStorage'), createObject('analyticalStorageTtl', parameters('analyticalStoreTTL')), createObject()), createObject('indexingPolicy', createObject('indexingMode', 'none', 'automatic', false()))))]",
                 "options": {
                   "autoscaleSettings": {
                     "maxThroughput": "[parameters('autoscaleMaxThroughput')]"

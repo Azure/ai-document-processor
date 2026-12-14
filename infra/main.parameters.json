@@ -153,6 +153,9 @@
         "humanReviewEnabled": {
             "value": "${HUMAN_REVIEW_ENABLED=false}"
         },
+        "cosmosAnalyticalStorage": {
+            "value": "${COSMOS_ANALYTICAL_STORAGE=false}"
+        },
         "reviewContainerName": {
             "value": "${COSMOS_DB_REVIEWS_CONTAINER=reviews}"
         },

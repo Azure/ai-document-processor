@@ -208,6 +208,7 @@ type on existing role assignments without changing their names, scopes or roles.
 | `VM_SOURCE_REPOSITORY` | `Azure/ai-document-processor` | GitHub owner/repository containing the VM installer and release source |
 | `VM_SOURCE_COMMIT` | *(required for VM deployment)* | Published full 40-character Git commit; the VM downloads its installer and checks out this same commit |
 | `FUNCTION_APP_HOST_PLAN` | `FlexConsumption` | `FlexConsumption` (serverless, uses Container Apps quota) or `Dedicated` (uses App Service Plan VM quota) |
+| `COSMOS_ANALYTICAL_STORAGE` | `false` | Keep Cosmos DB analytical storage on an existing account that was created with it. Leave `false` for new installations; Azure rejects enabling it when an account is created |
 
 ### Post-Deployment
 
