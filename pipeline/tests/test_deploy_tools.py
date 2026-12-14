@@ -492,3 +492,27 @@ def test_dirty_or_missing_checkout_still_creates_the_subscription(git, expected,
     output = capsys.readouterr()
     assert 'Event Grid subscription created' in output.out
     assert 'Warning' in output.err and expected in output.err
+
+
+@pytest.mark.parametrize('existing,expected', [('2025-04-01-preview', '2025-04-01-preview'), (None, None)])
+def test_configure_pipeline_keeps_an_existing_openai_api_version(monkeypatch, existing, expected):
+    import configurePipeline
+    deployed = []
+
+    def run(words, **kwargs):
+        if words[1:3] == ['account', 'show']:
+            out = {'id': 'synthetic-subscription', 'tenant': 'synthetic-tenant'}
+        elif words[1:4] == ['functionapp', 'config', 'appsettings']:
+            out = [{'name': 'OTHER', 'value': 'x'}] + (
+                [{'name': 'OPENAI_API_VERSION', 'value': existing}] if existing else [])
+        else:
+            parameters = words[words.index('--parameters') + 1][1:]
+            deployed.append(json.loads(Path(parameters).read_text())['parameters'])
+            out = {'state': 'Succeeded'}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(out), stderr='')
+
+    monkeypatch.setattr(configurePipeline.subprocess, 'run', run)
+    monkeypatch.setattr(sys, 'argv', ['configurePipeline.py', '--subscription', 'synthetic-subscription',
+        '--tenant', 'synthetic-tenant', '--resource-group', 'group', '--app', 'app', '--build-commit', 'abc'])
+    configurePipeline.main()
+    assert deployed[0].get('openaiApiVersion', {}).get('value') == expected

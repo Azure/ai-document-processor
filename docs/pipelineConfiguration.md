@@ -46,7 +46,8 @@ python scripts/configurePipeline.py --subscription $env:AZURE_SUBSCRIPTION_ID --
 ```
 
 The helper supplies existing settings as a secure deployment parameter and removes
-its temporary parameter file when the command exits. It requires an existing CLI
+its temporary parameter file when the command exits. It keeps an existing
+`OPENAI_API_VERSION` and sets the default only when the app has none. It requires an existing CLI
 sign-in and never changes the selected account. Do not run concurrent setting
 updates against the same app.
 

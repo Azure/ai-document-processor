@@ -38,6 +38,9 @@ def main():
               'multiModal': args.multi_modal, 'aiVisionEnabled': args.ai_vision,
               'logContent': args.log_content, 'outputKeepFolders': args.keep_folders,
               'currentSettings': {item['name']: item['value'] for item in settings}}
+    if values['currentSettings'].get('OPENAI_API_VERSION'):
+        # Keep an existing API version; the template default applies only when unset.
+        values['openaiApiVersion'] = values['currentSettings']['OPENAI_API_VERSION']
     # Values may contain secrets. Never print this file or pass the values on a command line.
     with tempfile.TemporaryDirectory(prefix='pipeline-options-') as folder:
         parameters = Path(folder) / 'parameters.json'
