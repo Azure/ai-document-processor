@@ -1,5 +1,8 @@
 # Durable human review
 
+Human review holds extracted results for a person to approve, correct or reject
+before they are released to the `gold` container. It is off by default.
+
 Before running the Python tools, install the dependencies and configure the
 explicit environment described in [evaluation prerequisites](evaluation.md).
 Run the commands from the repository root.
@@ -16,19 +19,74 @@ Choose the hosting plan and input route before provisioning.
 For private networking, set `AZURE_NETWORK_ISOLATION=true` and run data-plane
 commands from the VNet. Follow the [private installation guide](privateNetworking.md).
 
+## Turn on review
+
+Review runs in one of two modes, selected by `REVIEW_AUTH_CLIENT_ID`:
+
+- **Key mode** (the default, when `REVIEW_AUTH_CLIENT_ID` is empty): callers use a
+  function key. Use it for trusted operators and automation.
+- **Entra mode** (when `REVIEW_AUTH_CLIENT_ID` is set): callers sign in with
+  Microsoft Entra ID and need review roles. See
+  [Entra identity and roles](#entra-identity-and-roles).
+
+The template derives the `REVIEW_AUTH_MODE` app setting from that value on every
+provision. To turn review on in key mode:
+
+```sh
+azd env set HUMAN_REVIEW_ENABLED true
+azd provision
+```
+
+Provisioning creates the `reviews` Cosmos DB container (it exists even when review
+is off) and uploads [`data/review.yaml`](../data/review.yaml) to the `prompts`
+container when no `review.yaml` is there yet. An existing rules file is kept.
+
+The review tools and examples below read the API address and a credential from
+environment variables. Set them from the azd environment. PowerShell:
+
+```powershell
+$env:REVIEW_URL = (azd env get-value PROCESSING_FUNCTION_URL) + '/api'
+$env:AZURE_STORAGE_ACCOUNT = azd env get-value AZURE_STORAGE_ACCOUNT
+$env:FUNCTION_KEY = az functionapp keys list -g (azd env get-value AZURE_RESOURCE_GROUP) -n (azd env get-value PROCESSING_FUNCTION_APP_NAME) --query functionKeys.default -o tsv
+```
+
+Bash:
+
+```sh
+export REVIEW_URL="$(azd env get-value PROCESSING_FUNCTION_URL)/api"
+export AZURE_STORAGE_ACCOUNT="$(azd env get-value AZURE_STORAGE_ACCOUNT)"
+export FUNCTION_KEY="$(az functionapp keys list -g "$(azd env get-value AZURE_RESOURCE_GROUP)" -n "$(azd env get-value PROCESSING_FUNCTION_APP_NAME)" --query functionKeys.default -o tsv)"
+```
+
+In Entra mode, set `REVIEW_ACCESS_TOKEN` instead of `FUNCTION_KEY`; the tools
+refuse to run with both. Keep both values out of command lines and URLs.
+
 ### Verify a fresh installation
 
 Use the shipped invoice prompts and review rules with `HUMAN_REVIEW_ENABLED=true`.
 The check expects the shipped prompt, `data/prompts.yaml`, as `prompts.yaml` in
 the `prompts` container, and the shipped rules, `data/review.yaml`, as
 `review.yaml`. Provisioning keeps existing files there, so an upgraded or
-customized installation may have different ones. In that case, download the
-current files, upload the shipped ones for the check, and restore yours afterwards.
+customized installation may have different ones. In that case, save the current
+files, upload the shipped ones for the check, and restore yours afterwards:
+
+```powershell
+foreach ($name in 'prompts.yaml', 'review.yaml') {
+    az storage blob download --auth-mode login --account-name $env:AZURE_STORAGE_ACCOUNT --container-name prompts --name $name --file "saved-$name" --only-show-errors --output none
+    az storage blob upload --auth-mode login --account-name $env:AZURE_STORAGE_ACCOUNT --container-name prompts --name $name --file "data/$name" --overwrite --only-show-errors --output none
+}
+# After the check, restore your files:
+# az storage blob upload ... --name prompts.yaml --file saved-prompts.yaml --overwrite
+# az storage blob upload ... --name review.yaml --file saved-review.yaml --overwrite
+```
+
 On the selected installation's data-plane runner, set `AZURE_STORAGE_ACCOUNT`
-to its data account and `REVIEW_URL` to its HTTPS API base ending in `/api`.
-Supply either a review function key or an Entra access token with the approver
-role, as described below. Use a fresh group before loading any other invoices.
-From the root of the deployed checkout, run this PowerShell 7.4 example.
+and `REVIEW_URL` as shown above, and supply either `FUNCTION_KEY` or an Entra
+access token with the approver role in `REVIEW_ACCESS_TOKEN` (see
+[an approver token without a browser](#test-only-an-approver-token-without-a-browser)).
+Run the check before other documents are waiting for review: it reads only the
+first 100 waiting cases. From the root of the deployed checkout, run this
+PowerShell 7.4 example.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -70,13 +128,21 @@ $clean, $reviewed
 The first invoice uses an allowed vendor and qualifies for automatic release.
 The second uses a vendor outside the configured list. Its review history and the
 gold blob should carry the corresponding command ID and case ID, respectively.
+On Linux without PowerShell, follow the same steps with `az` and `curl`: upload
+both files, poll `GET $REVIEW_URL/reviews?status=awaiting_review&limit=100` for the
+second file's name, `POST` the approval body to `/reviews/{id}/decision`, then poll
+`GET /reviews/{id}` until `status` is `completed` and compare the gold metadata.
 
-### Review settings
+## Review settings
 
 With `HUMAN_REVIEW_ENABLED=false` (the default), documents follow the existing
 extraction path and produce only silver output. When enabled, each new instance
 captures the review settings and the contents of `prompts/review.yaml`. Updating
 that file changes new cases; waiting cases retain their original rules.
+
+With review on, silver output always uses folder-preserving names
+(`silver/a/x.pdf-output.json` for `bronze/a/x.pdf`), whatever `OUTPUT_KEEP_FOLDERS`
+says. Update anything that reads silver output before turning review on.
 
 The model's original result stays in silver. A clean result is released to gold
 with its case ID and `released_by=rule` metadata, without creating a review record.
@@ -84,44 +150,114 @@ A flagged result waits for a person. An approval can include a corrected JSON
 object or list; gold receives that value, while the review record stores the field
 differences. Reject, cancel and expiry do not release the document.
 
-Deploy `infra/main.bicep` with `humanReviewEnabled=true` and upload
-[`data/review.yaml`](../data/review.yaml) to the prompt container. The infrastructure
-creates the `reviews` Cosmos container, partitioned on `/id`. Existing installations
-can deploy `infra/modules/db/reviews.bicep` separately, supplying `accountName` and
-`databaseName`, then configure these app settings:
-
-| Setting | Default |
-| --- | --- |
-| `HUMAN_REVIEW_ENABLED` | `false` |
-| `COSMOS_DB_REVIEWS_CONTAINER` | `reviews` |
-| `REVIEW_CONFIG_FILE` | `review.yaml` |
-| `RELEASE_CONTAINER` | `gold` |
-| `REVIEW_AUTH_MODE` | `key` |
-
 In key mode, treat a key holder as an operator: the caller supplies the audit
 actor, which is not an independently verified identity. Do not expose a function
 key to an untrusted browser client. Entra mode uses the platform identity instead.
 
-The rule file has a `review` mapping. `mode` is `always`, `never` or `rules`.
-`when_any` tests dotted field paths, including any object in a list. Supported
-operators are `>`, `>=`, `<`, `<=`, `==`, `!=`, `missing`, `in`, `not_in` and
-`contains`. Numeric comparisons normalize currency punctuation. Invalid JSON,
-unreadable numbers and unavailable or malformed rules require human review.
-`timeout_hours`, `operator_wait_hours` and `remind_every_hours` accept positive decimals.
-`approvals_required` is one or two; two approvals must come from different actor
-names and concern the same corrected content. Key mode does not prove two identities.
+### Settings reference
+
+Set these with `azd env set <azd variable> <value>` and run `azd provision`. A value
+changed only on the app is replaced by the azd value at the next provision.
+
+| App setting | azd variable | Default | Effect |
+| --- | --- | --- | --- |
+| `HUMAN_REVIEW_ENABLED` | `HUMAN_REVIEW_ENABLED` | `false` | Turn the review step on for new documents |
+| `COSMOS_DB_REVIEWS_CONTAINER` | `COSMOS_DB_REVIEWS_CONTAINER` | `reviews` | Cosmos DB container for review records |
+| `REVIEW_CONFIG_FILE` | `REVIEW_CONFIG_FILE` | `review.yaml` | Rules file in the `prompts` container |
+| `RELEASE_CONTAINER` | `RELEASE_CONTAINER` | `gold` | Container for released output. It must already exist; release never creates it |
+| `REVIEW_AUTH_MODE` | derived from `REVIEW_AUTH_CLIENT_ID` | `key` | `key` when the client ID is empty, otherwise `entra` |
+| App Service Authentication client | `REVIEW_AUTH_CLIENT_ID` | empty | Review application (client) ID; selects Entra mode |
+| App Service Authentication allowed callers | `REVIEW_AUTH_ALLOWED_CLIENT_IDS` | empty | Comma-separated caller client IDs; empty keeps the platform default |
+| `REVIEW_AUTH_CLIENT_SECRET` | `REVIEW_AUTH_SECRET_URI` | not set | Key Vault reference to the browser sign-in secret |
+| `REVIEW_PAGE_ENABLED` | `REVIEW_PAGE_ENABLED` | `false` | Serve the review page at `/api/review` |
+| `REVIEW_NOTIFY_URL` | `REVIEW_NOTIFY_SECRET_URI` | not set | Key Vault reference to the HTTPS notification webhook |
+| `HISTORY_RETENTION_DAYS` | `HISTORY_RETENTION_DAYS` | `0` | Days to keep finished Durable history; `0` disables cleanup |
+| `REVIEW_RECORD_RETENTION_DAYS` | `REVIEW_RECORD_RETENTION_DAYS` | `0` | Days to keep finished review records; `0` keeps them |
+| Flex maximum instances | `FUNCTION_MAXIMUM_INSTANCE_COUNT` | `100` | Flex Consumption scale limit |
+
+`REVIEW_AUTH_CLIENT_SECRET` and `REVIEW_NOTIFY_URL` are added when their azd
+variables are set, but clearing the azd variable does not remove them from the
+app; see [notifications](#optional-page-and-notifications) and
+[turning review off](#turning-review-off).
+
+Existing installations managed without azd can deploy
+`infra/modules/db/reviews.bicep` separately, supplying `accountName` and
+`databaseName`, and then set the app settings above directly. A later
+`azd provision` replaces those values with the azd ones.
+
+### Rules file
+
+The rules file has a top-level `review` mapping:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `rules` | `rules` applies `when_any`; `always` sends every result to review; `never` releases every valid result (except the audit sample) |
+| `when_any` | empty | List of rules; a result is flagged when any rule matches |
+| `approvals_required` | `1` | `1` or `2`. Two approvals must come from different actors and concern the same content |
+| `timeout_hours` | `72` | Time a flagged case waits for a decision before it expires |
+| `operator_wait_hours` | `168` | Time a failed step waits for retry or cancel before the case expires |
+| `remind_every_hours` | `24` | Reminder interval while waiting; capped at 24 |
+| `on_new_version` | `supersede` | `supersede` cancels an older open case for the same file; `keep_both` keeps it |
+| `sample_percent` | `0` | Share (0-100) of otherwise clean results also sent to review |
+
+Each rule in `when_any` has:
+
+- `field`: a dotted path into the model output, such as `total` or `vendor.name`.
+  When the output is a list of objects, the rule matches if any object matches.
+- `op`: one of `>`, `>=`, `<`, `<=`, `==`, `!=`, `missing`, `in`, `not_in` and
+  `contains`. Numeric comparisons normalize currency punctuation.
+- `value`: the comparison value; a list for `in` and `not_in`; not used by `missing`.
+- `approver_role` (optional): an extra Entra role, such as `Review.Finance`, that
+  every approver of a case flagged by this rule must hold.
+
+Waits accept positive decimals. Invalid JSON, unreadable values and an unavailable
+or malformed rules file always require human review. Key mode does not prove two
+identities.
+
+### Case statuses and reason codes
+
+| Status | Meaning |
+| --- | --- |
+| `processing` | Extraction or release in progress, or a retry is running |
+| `awaiting_review` | Waiting for approval, correction or rejection until `due` |
+| `needs_attention` | A step failed five times; waiting for retry or cancel until `due` |
+| `completed` | Released to the release container (`gold_path` holds the blob) |
+| `rejected` | A reviewer rejected the result; nothing was released |
+| `cancelled` | An operator cancelled the case, or a newer version of the file superseded it |
+| `expired` | No decision before `timeout_hours`, or no retry before `operator_wait_hours` |
+
+Each flagged case lists its `reasons`:
+
+| Reason | Meaning |
+| --- | --- |
+| `rule` | A rule matched. `rule` is its position in `when_any`, counting from 0; `field`, `op` and the observed `value` are included |
+| `unreadable_rule_value` | A rule could not be evaluated, for example a non-numeric value with `>` |
+| `invalid_json` | The model output is not a JSON object or a list of objects; approval needs `corrected_output` |
+| `empty_output` | The model returned an empty list |
+| `audit_sample` | Selected by `sample_percent` |
+| `always` | `mode: always` |
+| `rules_unavailable_or_invalid` | The rules file was missing or invalid when the case started |
+| `invalid_rules`, `invalid_review_mode`, `invalid_audit_sample` | The captured rules had an invalid `when_any`, `mode` or `sample_percent` |
+
+## Using the review API
 
 The API returns JSON. API callers supply the function key in `x-functions-key`, not in
 a URL. The optional page is the exception in key mode; see below.
-Set `REVIEW_URL` to the app's HTTPS `/api` URL and keep `FUNCTION_KEY` private.
 
 ```powershell
 $headers = @{ 'x-functions-key' = $env:FUNCTION_KEY }
 Invoke-RestMethod -Method Get -Uri "$env:REVIEW_URL/reviews?status=awaiting_review&limit=50" -Headers $headers -TimeoutSec 30
 ```
 
-Follow `next_cursor` to obtain subsequent pages. If a saved cursor returns HTTP 400, start a new listing without the cursor and match cases by ID. Pages have no global sort order:
-the [Cosmos Python SDK](https://learn.microsoft.com/python/api/overview/azure/cosmos-readme)
+```sh
+curl -sS -H "x-functions-key: $FUNCTION_KEY" "$REVIEW_URL/reviews?status=awaiting_review&limit=50"
+```
+
+`status` is one of the statuses above (default `awaiting_review`) and `limit` is
+1-100 (default 50). Follow `next_cursor` to obtain subsequent pages. If a saved
+cursor returns HTTP 400, start a new listing without the cursor and match cases by
+ID. Pages have no global sort order: the
+[Cosmos Python SDK](https://learn.microsoft.com/python/api/overview/azure/cosmos-readme)
 supports resumable cross-partition tokens for streamable queries, not `ORDER BY`.
 A case can be read at
 `GET /reviews/{id}`; its original model output is included as `model_output` (null if
@@ -131,13 +267,19 @@ correction; a later approval without `corrected_output` releases `proposed_outpu
 and the page shows it in place of the model output. `GET /reviews/{id}/document`
 downloads only the blob recorded for that case, with no SAS URL or arbitrary path
 parameter. The current Python response binding buffers the download and rejects
-documents larger than 50MB; it is not a streaming response.
+documents larger than 50MB with HTTP 413; it is not a streaming response.
 
 After setting `CASE_ID` to a returned case ID:
 
 ```powershell
 $body = @{ decision = 'approve'; actor = 'demo-reviewer'; comment = 'Checked against the document' } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "$env:REVIEW_URL/reviews/$env:CASE_ID/decision" -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 30
+```
+
+```sh
+curl -sS -X POST -H "x-functions-key: $FUNCTION_KEY" -H 'Content-Type: application/json' \
+  -d '{"decision":"approve","actor":"demo-reviewer","comment":"Checked against the document"}' \
+  "$REVIEW_URL/reviews/$CASE_ID/decision"
 ```
 
 Clients that recover from a lost response can persist a lowercase UUIDv4 and
@@ -158,21 +300,29 @@ race, expire or be superseded by cancellation. Poll `GET /reviews/{id}` and matc
 the `command_id` in `history`, then check the recorded status and outcome. Do not
 resend while pending. Failed event submission does not return an accepted receipt.
 
-A decision repeated after its first response confirms recording returns 409.
-Before the sole writer persists that decision, identical requests can both return
-pending 202 with the same command ID; they do not count as two approvals. Thus an
-immediate duplicate is not guaranteed to return 409 when the first 202 is pending.
-There is no separate API reservation write. The optional page keeps the submitted
-case's controls disabled while pending; Refresh reads its status without repeating
-the POST. Retain the command ID if leaving or reloading the page.
+A decision that cannot be accepted returns HTTP 409 with the case `status` and
+one of these `error` values:
+
+- `This case is no longer awaiting review`: the case has been decided, cancelled,
+  expired or is processing. Read the case to see its outcome.
+- `This identity has already approved this case`: the same actor already approved
+  a case that needs a second approval. Another person must approve.
+
+Before the single orchestration writer persists a decision, identical requests can
+both return pending 202 with the same command ID; they do not count as two
+approvals. An immediate duplicate is therefore not guaranteed to return 409 when
+the first 202 is pending. The optional page keeps the submitted case's controls
+disabled while pending; Refresh reads its status without repeating the POST.
+Retain the command ID if leaving or reloading the page.
 
 `POST /reviews/{id}/cancel` accepts `actor`, `comment` and `reason`.
 `POST /reviews/{id}/retry` accepts `actor` and `comment` and is available only in
-`needs_attention`. Both use JSON objects and the same headers as a decision.
-The orchestration alone writes records; the review API only delivers Durable events.
-Durable's own management API can also raise these events; see Keys and trust below.
-The gate accepts both object payloads from REST and JSON-string payloads from the
-Python Durable client, retaining the actor and command ID in either form.
+`needs_attention`; otherwise it returns 409. Both use JSON objects and the same
+headers as a decision. The orchestration alone writes records; the review API only
+delivers Durable events. Durable's own management API can also raise these events;
+see [Keys and trust](#keys-and-trust). The gate accepts both object payloads from
+REST and JSON-string payloads from the Python Durable client, retaining the actor
+and command ID in either form.
 
 Each business activity gets five automatic attempts, with a five-second retry
 interval. This Python Durable SDK does not expose a backoff coefficient. After
@@ -185,9 +335,9 @@ Cancel is durable and prevents subsequent steps. It cannot undo an activity alre
 running: the orchestration waits for that activity to settle before ending. If the
 release succeeds while a cancel is pending, gold is already written, so the case
 completes and history records the cancel as `cancel_too_late`. The
-review helpers also work in other orchestrations; the unit suite runs them from a
-small workflow with no document-pipeline imports. Every wait has a durable timer;
-the flow cancels unused timers and reuses one cancellation event task.
+review helpers also work in other orchestrations; they import nothing from the
+document pipeline. Every wait has a durable timer; the flow cancels unused timers
+and reuses one cancellation event task.
 
 Do not change orchestration logic under waiting instances without a versioning or
 drain plan. A host restart is supported because activity results, snapshots and
@@ -195,6 +345,30 @@ events are durable; deploying incompatible orchestrator code is a different acti
 
 Evaluation inputs under `_eval/` bypass review and release. See
 [evaluation.md](evaluation.md) for the isolated golden evaluation procedure.
+
+## For reviewers
+
+Reviewers use the optional review page (see [below](#optional-page-and-notifications))
+or a client built on the API.
+
+1. In Entra mode, open
+   `https://<function-host>/.auth/login/aad?post_login_redirect_uri=/api/review` to sign
+   in and reach the page. In key mode, open **Function-key connection** and enter the
+   key and an actor name (see the key-mode note [below](#optional-page-and-notifications)).
+2. Choose a **Case status** (normally `awaiting_review`) and select **Refresh**. Use
+   **Next page** for more cases.
+3. Select a case. The page shows the file name and status, the `reasons` the case
+   was flagged for, and the proposed JSON. If another approver already corrected
+   the output, the label says so and shows their correction.
+4. Select **Open original document** and compare it with the JSON.
+5. To correct, edit the JSON in place. Add a comment if useful.
+6. Select **Approve** or **Reject**. The page shows how many approvals the case has
+   and how many it needs. A message saying the command is pending means it was
+   accepted; select **Refresh** to see the outcome and do not resubmit.
+7. Operators can select **Retry failed step** for a `needs_attention` case, or
+   **Cancel case** (the comment box holds the cancellation reason).
+
+The **History** section lists every recorded event with its actor and command ID.
 
 ## Entra identity and roles
 
@@ -209,11 +383,15 @@ identity headers.
 Create the application with an account that may register applications in the
 intended tenant; some tenants restrict this to administrators. Supply the
 existing subscription and azd environment explicitly; the script refuses a CLI
-tenant/subscription mismatch and never signs anyone in. Its private state file
-allows interrupted application creation to be reconciled before another create.
+tenant/subscription mismatch and never signs anyone in. Its local state file,
+`.review-auth/state.json` (ignored by Git), allows interrupted application
+creation to be reconciled before another create. Run it after the first
+provision, because it needs the app's host name.
 
 The command reads its values from the azd environment. Load them into the
 shell first; the hostname comes from the `PROCESSING_FUNCTION_URL` output.
+
+PowerShell:
 
 ```powershell
 azd env get-values | ForEach-Object {
@@ -223,22 +401,43 @@ $env:FUNCTION_HOSTNAME = ([uri]$env:PROCESSING_FUNCTION_URL).Host
 python scripts/setupReviewAuth.py --tenant $env:AZURE_TENANT_ID --subscription $env:AZURE_SUBSCRIPTION_ID --environment $env:AZURE_ENV_NAME --hostname $env:FUNCTION_HOSTNAME --role Review.Finance
 ```
 
-The PowerShell and Bash entry points are `scripts/setupReviewAuth.ps1` and
-`scripts/setupReviewAuth.sh`, with the same arguments. The script creates only its
-new registration and service principal and stores `REVIEW_AUTH_CLIENT_ID` in the
-selected environment. The default supports bearer-token API callers. Add
-`--vault <owned-vault-name>` for browser sign-in: it creates a 30-day credential,
-stores it in Key Vault, and publishes `REVIEW_AUTH_SECRET_URI`. The deployer's
-identity needs permission to write that vault; the app's managed identity needs
-permission to read the secret. Rotate the credential before its recorded expiry.
+Bash:
+
+```sh
+set -a; eval "$(azd env get-values)"; set +a
+FUNCTION_HOSTNAME="${PROCESSING_FUNCTION_URL#https://}"
+python3 scripts/setupReviewAuth.py --tenant "$AZURE_TENANT_ID" --subscription "$AZURE_SUBSCRIPTION_ID" --environment "$AZURE_ENV_NAME" --hostname "$FUNCTION_HOSTNAME" --role Review.Finance
+```
+
+The PowerShell and Bash entry points `scripts/setupReviewAuth.ps1` and
+`scripts/setupReviewAuth.sh` take the same arguments. `--role` adds a per-rule role
+(see `approver_role` in the [rules file](#rules-file)); `Review.Approver` and
+`Review.Operator` are always created. The script creates only its new
+registration, named `Document Review <random suffix>`, and its service principal,
+and stores `REVIEW_AUTH_CLIENT_ID` in the selected environment. It prints the
+application ID, the service principal object ID and the role IDs. The default
+supports bearer-token API callers.
+
+For browser sign-in, add `--vault $env:KEY_VAULT_NAME` (the deployment's Key Vault,
+from the `KEY_VAULT_NAME` output). The script creates a client secret that
+**expires after 30 days**, stores it in that vault, and publishes
+`REVIEW_AUTH_SECRET_URI`. The template grants the deploying identity Key Vault
+Administrator and the app's managed identity Key Vault Secrets User on that vault.
+On a private installation the vault has no public access, so run the command from
+a VNet-connected runner whose identity can also register applications. Renew the
+secret before it expires; see [renew the browser sign-in secret](#renew-the-browser-sign-in-secret).
 An interrupted secret operation stops for reconciliation rather than creating
 unbounded new credentials.
 
-Deploy the main Bicep with those values. Existing installations can apply
-`infra/modules/security/review-auth.bicep`, then set `REVIEW_AUTH_MODE=entra`.
-For browser sign-in, also set `REVIEW_AUTH_CLIENT_SECRET` to the Key Vault reference
-and pass that setting name to the module. Restart after changing settings and
-check the input snapshot of a new case: an ARM readback can precede worker refresh.
+Then run `azd provision`. Provisioning switches `REVIEW_AUTH_MODE` to `entra` and
+configures App Service Authentication. Restart the app after changing settings
+(`az functionapp restart -g <group> -n <app>`) and check the input snapshot of a
+new case: an ARM readback can precede worker refresh. Installations managed
+without azd can apply `infra/modules/security/review-auth.bicep`, then set
+`REVIEW_AUTH_MODE=entra`; for browser sign-in, also set `REVIEW_AUTH_CLIENT_SECRET`
+to the Key Vault reference and pass that setting name to the module. On Windows,
+set a Key Vault reference with `--settings @file.json`; see
+[troubleshooting](troubleShootingGuide.md).
 
 App Service can reject a signed caller before the review API sees its roles.
 If the Easy Auth diagnostic reports a client-application denial, set
@@ -249,19 +448,24 @@ Include every intended client. For service-to-service calls, use each calling
 application's client ID. For delegated user sign-in, include the application
 that obtains the user's token. The review role assignments below still apply
 to the signed identity. Leaving the setting empty keeps the existing deployment
-default. [Microsoft's App Service authorization policy reference](https://learn.microsoft.com/azure/app-service/configure-authentication-provider-aad#use-a-built-in-authorization-policy)
+default. The template also requires the calling application to have a service
+principal in the tenant (`WEBSITE_AUTH_AAD_REQUIRE_CLIENT_SERVICE_PRINCIPAL=true`).
+[Microsoft's App Service authorization policy reference](https://learn.microsoft.com/azure/app-service/configure-authentication-provider-aad#use-a-built-in-authorization-policy)
 
 After enabling sign-in on an Event Grid deployment, upload a **new** flagged
-invoice to `bronze`. Save its blob name and ETag. Check that the review API
-returns an `awaiting_review` case for that name and ETag without starting the
-orchestration yourself. If the upload succeeds but no case appears, check the
-system topic's event subscription and the failed operation in the resource
-group's Azure activity log. A **Storage Notification** 403 during registration
-points to the source storage account, before the review API checks any
-reviewer role. For perimeter-protected storage, inspect denied
-`GetBlobServiceProperties` requests in the same time window with the network
-owner. Once registration succeeds, repeat the upload with a new filename.
-A manually started case tests a different path.
+invoice to `bronze` and check that the review API returns an `awaiting_review`
+case for that file name without starting the orchestration yourself. If the
+upload succeeds but no case appears:
+
+1. Check the bronze system topic's event subscription in the portal.
+2. Check the resource group's activity log for a failed operation at that time.
+   A **Storage Notification** 403 means the source storage account refused the
+   event registration; this happens before the review API checks any role.
+3. If the storage account is behind a network security perimeter, ask its owner
+   to look for denied `GetBlobServiceProperties` requests at that time.
+
+Once registration succeeds, repeat the upload with a new file name. A case
+started by hand through `/api/client` tests a different path.
 
 Before the first browser sign-in, assign the reviewer's role in the directory
 that hosts the review app. In the Microsoft Entra admin center, open
@@ -283,7 +487,8 @@ A caller without a sign-in gets 401; a signed-in caller without the required
 role gets 403. For commands sent through the review API, the audit actor is the
 principal's object ID, even if the request body supplies another name. Two
 approvals through the API must come from distinct object IDs.
-A second approval from the same identity returns 409. If a second person changes
+A second approval from the same identity returns 409 with
+`This identity has already approved this case`. If a second person changes
 the proposed content, earlier approvals are cleared so both approve the same revision.
 
 ### Keys and trust
@@ -296,8 +501,9 @@ reach the same authority: in key mode they call the review API as an operator, a
 the `POST /api/client` response includes management URLs that embed the task-hub
 key. All of these keys therefore carry approval authority. Treat them as
 administrator secrets, do not give them to reviewers or browser clients, and
-rotate them if exposed. In Entra mode with review enabled, `POST /api/client`
-returns only the instance ID, without management URLs.
+rotate them if exposed (see [operations](operations.md#rotate-keys)). In Entra
+mode with review enabled, `POST /api/client` returns only the instance ID, without
+management URLs.
 
 To verify two-person approval, assign two test users `Review.Approver` and
 any role required by the matched rule. Set `approvals_required: 2` before
@@ -306,9 +512,9 @@ in a separate browser profile. After the first approval, read the case and
 verify `awaiting_review`, one entry in `approvals`, and no gold output. A
 second approval request from the first identity should return 409. After the
 other user approves the same content, verify two distinct user object IDs in
-`approvals`, a completed case, and a gold blob with that case ID. Retain the
-case ID, command IDs and gold metadata as evidence. Keep tokens, cookies and
-credential-bearing headers out of the evidence.
+`approvals`, a completed case, and a gold blob with that case ID. Keep the case
+ID, command IDs and gold metadata for your records, and keep tokens, cookies and
+credential-bearing headers out of them.
 
 For a bearer token acquired for `api://<application-client-id>`:
 
@@ -316,6 +522,87 @@ For a bearer token acquired for `api://<application-client-id>`:
 $headers = @{ Authorization = "Bearer $env:REVIEW_ACCESS_TOKEN" }
 Invoke-RestMethod -Method Get -Uri "$env:REVIEW_URL/reviews?status=awaiting_review&limit=50" -Headers $headers -TimeoutSec 30
 ```
+
+```sh
+curl -sS -H "Authorization: Bearer $REVIEW_ACCESS_TOKEN" "$REVIEW_URL/reviews?status=awaiting_review&limit=50"
+```
+
+### Test only: an approver token without a browser
+
+For automated checks of an Entra-mode installation, use a dedicated test
+application that holds a review role as an application permission. Do this in a
+test tenant or with a clearly named test application, and delete it afterwards.
+You need permission to create applications and to grant app role assignments for
+the review application (for example Cloud Application Administrator).
+
+1. Collect the review application's client ID (`REVIEW_AUTH_CLIENT_ID`), its service
+   principal object ID and the `Review.Approver` role ID. `setupReviewAuth.py` prints
+   all three; they are also in `.review-auth/state.json`.
+2. Create the test application, its service principal and a client secret. Keep
+   the secret in a variable; do not print it.
+
+   ```powershell
+   $testAppId = az ad app create --display-name 'Review API test client' --query appId -o tsv
+   $testSpId = az ad sp create --id $testAppId --query id -o tsv
+   $testSecret = az ad app credential reset --id $testAppId --display-name 'review test' --years 1 --query password -o tsv
+   ```
+
+3. Assign the role to the test service principal. Write the body to a file so
+   Windows quoting cannot alter it:
+
+   ```powershell
+   @{ principalId = $testSpId; resourceId = '<review service principal object ID>'; appRoleId = '<Review.Approver role ID>' } |
+       ConvertTo-Json | Set-Content -LiteralPath role.json
+   az rest --method post --url "https://graph.microsoft.com/v1.0/servicePrincipals/$testSpId/appRoleAssignments" --body '@role.json' --headers 'Content-Type=application/json'
+   Remove-Item role.json
+   ```
+
+   Add any `approver_role` your rules require the same way. If
+   `REVIEW_AUTH_ALLOWED_CLIENT_IDS` is set, add `$testAppId` to it and run `azd provision`.
+4. Request a token with the client credentials flow and keep it in the environment:
+
+   ```powershell
+   $form = @{ client_id = $testAppId; client_secret = $testSecret; grant_type = 'client_credentials'
+              scope = "api://$(azd env get-value REVIEW_AUTH_CLIENT_ID)/.default" }
+   $env:REVIEW_ACCESS_TOKEN = (Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$(azd env get-value AZURE_TENANT_ID)/oauth2/v2.0/token" -Body $form).access_token
+   Remove-Item Env:FUNCTION_KEY -ErrorAction SilentlyContinue
+   ```
+
+The token is valid for about an hour. The review API records the test service
+principal's object ID as the actor, so a two-approval check needs two test
+applications. When finished, delete the test application with
+`az ad app delete --id $testAppId`.
+
+### Renew the browser sign-in secret
+
+The secret created by `setupReviewAuth.py --vault` expires after 30 days; after
+that, browser sign-in fails. Running the script again does not renew it. The
+secret URI the script stores includes a specific secret version, so renew with a
+versionless URI that follows future versions. PowerShell:
+
+```powershell
+$appId = azd env get-value REVIEW_AUTH_CLIENT_ID
+$vault = azd env get-value KEY_VAULT_NAME
+$end = (Get-Date).ToUniversalTime().AddDays(90).ToString('yyyy-MM-ddTHH:mm:ssZ')
+$file = New-TemporaryFile
+try {
+    az ad app credential reset --id $appId --append --display-name 'Review browser sign-in' --end-date $end --query password -o tsv |
+        Set-Content -NoNewline -LiteralPath $file
+    az keyvault secret set --vault-name $vault --name "review-auth-$appId" --file $file --encoding utf-8 --expires $end --output none
+} finally { Remove-Item -LiteralPath $file }
+azd env set REVIEW_AUTH_SECRET_URI "https://$vault.vault.azure.net/secrets/review-auth-$appId"
+azd provision
+az functionapp restart -g (azd env get-value AZURE_RESOURCE_GROUP) -n (azd env get-value PROCESSING_FUNCTION_APP_NAME)
+```
+
+After sign-in works, remove the old credential: list them with
+`az ad app credential list --id $appId --query "[].{keyId:keyId,name:displayName,end:endDateTime}"`
+and delete the expired or replaced one with
+`az ad app credential delete --id $appId --key-id <keyId>`. With the versionless
+URI, later renewals need only the credential reset, the `az keyvault secret set`
+and a restart; App Service otherwise picks up a new version of a versionless
+reference within 24 hours. On a private installation, run the Key Vault command
+from a VNet-connected runner.
 
 ## Optional page and notifications
 
@@ -341,8 +628,20 @@ An unresolved reference or a delivery error is retried and recorded as
 `notification_failed`; review can still finish. Receivers should deduplicate the
 stable `notification_id` or `Idempotency-Key` header.
 
-Events are `opened`, `step_failed`, `reminder` and `closed`. Messages contain the
-case ID, filename, status, due date, rule names/operators and API/page links.
+To stop notifications, clear `REVIEW_NOTIFY_SECRET_URI`, then remove the app
+setting, which provisioning does not remove:
+
+```sh
+azd env set REVIEW_NOTIFY_SECRET_URI ""
+az functionapp config appsettings delete -g <group> -n <app> --setting-names REVIEW_NOTIFY_URL
+```
+
+Cases already open keep the notification choice they started with.
+
+Events are `opened`, `step_failed`, `reminder` and `closed` (sent for completed,
+rejected, cancelled and expired cases). Messages contain the
+case ID, filename, status, due date, and for each reason its code, rule position,
+field, operator and `approver_role`, plus `links.case` (API) and `links.page`.
 They exclude observed field values, original/model output, corrections and
 comments. Filenames can themselves be sensitive, so choose the receiver accordingly.
 `remind_every_hours` accepts decimals and is capped to a 24-hour timer tick;
@@ -355,10 +654,9 @@ use a network-integrated Logic App or an appropriate API Management deployment.
 
 ## Teams recipe
 
-**Verification status:** This release has no end-to-end verification of a real
-Teams card. A webhook catcher can establish delivery of notification JSON.
-Testing Teams also requires a Power Automate flow, an authorized Teams
-connection, a test channel and a reviewer.
+This recipe has not been tested with a real Teams card. A webhook receiver is
+enough to check delivery of the notification JSON. Testing Teams also requires a
+Power Automate flow, an authorized Teams connection, a test channel and a reviewer.
 
 1. In the test tenant, create a flow with an HTTP request trigger. The activity
    sends `POST` with JSON and an `Idempotency-Key` header. Use an HTTPS receiver
@@ -366,8 +664,8 @@ connection, a test channel and a reviewer.
    The activity does not acquire an OAuth token for Power Automate. Keep the
    callback URL in Key Vault and out of flow screenshots and logs.
 2. Deduplicate on `notification_id`. On `opened`, use **Post card in a chat or
-   channel** for the test channel. Include the filename, due time, rule names
-   and an **Open review** URL button pointing to `links.page`. Keep the Teams
+   channel** for the test channel. Include the filename, due time, the matched
+   fields and an **Open review** URL button pointing to `links.page`. Keep the Teams
    message ID keyed by `case_id` so a reminder or `closed` event can update the
    same card. Use the enabled, Entra-authenticated review page to submit the
    decision or a correction as the signed-in reviewer.
@@ -380,14 +678,12 @@ connection, a test channel and a reviewer.
    the responder on the API before reporting that the decision succeeded.
    [Teams connector actions](https://learn.microsoft.com/en-us/connectors/teams/)
    and [Teams card SSO](https://learn.microsoft.com/en-us/microsoftteams/platform/task-modules-and-cards/cards/universal-actions-for-adaptive-cards/sso-adaptive-cards-universal-action).
-4. To verify end to end, upload a uniquely named flagged invoice. Confirm
+4. To check end to end, upload a uniquely named flagged invoice. Confirm
    `opened` appears in the flow history and the card appears in Teams. Leave
    it open for a reminder, then decide from the card or its review link.
    Check that the API recorded the actual user's object ID, the same case
    completed, gold contains its case ID, and the closed card reflects the
-   recorded outcome. Retain the flow run IDs, card message ID, command ID and
-   matching case history. Identify whether the decision used the page link or
-   an inline action in the result.
+   recorded outcome.
 
 ## Duplicate delivery and replacement files
 
@@ -409,8 +705,8 @@ Document Intelligence and multimodal reads require the captured ETag. A changed
 source therefore fails toward operator attention instead of silently reading
 another version. The document route returns 409 when the source was replaced.
 This is not a source archive: enable an appropriate source retention/versioning
-policy if reviewers must retrieve overwritten originals. The inherited speech
-service reads a source URL; its remote version semantics have not been verified.
+policy if reviewers must retrieve overwritten originals. Speech-to-text reads the
+source by URL and does not check the captured ETag.
 
 The index is an additional data object in existing storage, needed because a
 status read followed by a Durable start is not an atomic operation. Do not delete
@@ -431,8 +727,8 @@ condition; review backlog and retention needs instead of assuming a complete swe
 `REVIEW_RECORD_RETENTION_DAYS=0` keeps review records indefinitely. A positive
 value is captured at case start and gives terminal records a Cosmos `ttl` and
 an `expires` timestamp. Active records do not expire. The app setting accepts
-fractional days for controlled tests; Bicep takes whole days. Records contain
-observed values and corrections and need the same privacy controls as documents.
+fractional days; Bicep takes whole days. Records contain observed values and
+corrections and need the same privacy controls as documents.
 
 Set `sample_percent` between 0 and 100 to review a share of otherwise clean results.
 The case-ID hash makes the sample deterministic across activity retries. 100 sends
@@ -441,8 +737,8 @@ errors outside the rules, but does not make correction rate an overall error rat
 
 The default host cap is 8 activities and 10 orchestrators per worker. Flex scale is
 separately controlled by `FUNCTION_MAXIMUM_INSTANCE_COUNT` (default 100). These are
-not global activity limits and have not been performance-tuned by the unit suite.
-Set both against model and extraction quotas before load testing.
+not global activity limits and have not been tuned for throughput. Set both against
+model and extraction quotas before load testing.
 
 Before changing the order of orchestration calls or `review_flow.py`, pause
 ingestion, let processing settle, and drain every open review:
@@ -451,28 +747,57 @@ ingestion, let processing settle, and drain every open review:
 python scripts/checkOpenReviews.py --url $env:REVIEW_URL --tenant $env:AZURE_TENANT_ID --subscription $env:AZURE_SUBSCRIPTION_ID --timeout-seconds 300
 ```
 
+```sh
+python3 scripts/checkOpenReviews.py --url "$REVIEW_URL" --tenant "$AZURE_TENANT_ID" --subscription "$AZURE_SUBSCRIPTION_ID" --timeout-seconds 300
+```
+
 Use exactly one of `FUNCTION_KEY` or `REVIEW_ACCESS_TOKEN` in the environment.
 The `.ps1` and `.sh` entry points have the same arguments. This command follows
 every API continuation page and counts Cosmos-backed open records; it does not
 enumerate processing instances that have not yet written a review record. Check
-Durable status as well before an unsafe deployment. Activity-only changes and
+Durable status as well before an unsafe deployment (see
+[operations](operations.md#find-stuck-or-failed-documents)). Activity-only changes and
 rules for new cases do not reorder an existing orchestration's saved history.
 
 See [reviewMonitoring.md](reviewMonitoring.md) for event and correction queries.
-# Live verification tools
 
-These commands require a disposable test deployment, synthetic inputs, a valid
-CLI identity in the explicit tenant/subscription, and the environment variables
-documented in `docs/evaluation.md`. Run through any identity guard required by your
-environment. They have not been exercised on the later preview code in Azure.
+## Turning review off
+
+Set `HUMAN_REVIEW_ENABLED` to `false` and run `azd provision`. New documents then
+follow the review-off path and write only silver output. Cases that started with
+review on keep the settings they captured: they continue to wait, send reminders
+and notifications, and expire on their original schedule. The review API and page
+keep serving them.
+
+Before or after turning review off, drain the open cases: list them with
+`checkOpenReviews.py` (above) or the API, then approve, reject or cancel each one.
+Do not deploy changed orchestration code until they are drained.
+
+To leave Entra mode, clear `REVIEW_AUTH_CLIENT_ID` (and `REVIEW_AUTH_SECRET_URI`)
+and run `azd provision`; the app returns to key mode. Provisioning does not remove
+the `REVIEW_AUTH_CLIENT_SECRET` app setting or the App Service Authentication
+configuration it created earlier. Remove the setting with
+`az functionapp config appsettings delete --setting-names REVIEW_AUTH_CLIENT_SECRET`
+and turn off authentication in the portal (**Authentication**) if no longer needed.
+
+## Live verification tools
+
+These commands need a disposable test deployment, synthetic inputs, a valid
+Azure CLI sign-in for the explicit tenant and subscription, and the environment
+variables `REVIEW_URL`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
+`AZURE_STORAGE_ACCOUNT` and one of `FUNCTION_KEY` or `REVIEW_ACCESS_TOKEN` (see
+[turn on review](#turn-on-review)). Each flag also accepts the value directly;
+`--help` lists them.
 
 `scripts/reviewSmokeTest.py` operates on an existing case, so its report can show
 the exact instance before and after a command. Use a different synthetic case for
 each check. Restart, correction and cancel start in `awaiting_review`. Use one
 approval per case. The retry check starts in `needs_attention` after five failed
-`releaseReview` attempts against a missing container. Configure that container
-before ingesting the case, and restore the release setting afterward. Never use an
-existing container as the fault. Replace the uppercase values with your test IDs:
+`releaseReview` attempts against a missing container: set `RELEASE_CONTAINER` to a
+container name that does not exist before ingesting the case, pass that name as
+`--repair-container` (the check creates it before retrying), and restore the
+release setting afterward. Never use an existing container as the fault. Replace
+the uppercase values with your test IDs:
 
 ```sh
 python scripts/reviewSmokeTest.py --case CASE_ID --check restart --app APP --resource-group GROUP --report eval-reports/restart.json
@@ -486,17 +811,18 @@ Reports retain the before/after record, command times, HTTP status and live buil
 setting and complete command receipts. A pending 202 is followed by bounded GETs
 until its command ID appears in history before a dependent check proceeds. This
 does not test immediate duplicate-409 behavior while the first receipt is pending.
-The restart check writes a unique comment on its approval. If reading the POST
-response times out, the report retains the timeout and the CLI reads the case
+The restart check restarts the function app between submitting and confirming an
+approval, and writes a unique comment on that approval. If reading the POST
+response times out, the report retains the timeout and the tool reads the case
 until the original deadline. It can finish when the completed case has one
 approval, the history comment and command ID match that approval, and the gold
 blob belongs to the case. The HTTP status remains unknown. If confirmation is
 incomplete, use the report's case ID and approval comment for read-only inspection.
 The retry check additionally reads Durable activity history. Each command
-is journaled before submission. An existing report refuses a second run; reconcile
-the saved case and command receipts after an interruption. Cancel cannot undo an
-activity already in flight. These checks are not a substitute for a real reviewer
-using the browser page or for a multi-day waiting test.
+is written to the report before submission. An existing report refuses a second
+run; reconcile the saved case and command receipts after an interruption. Cancel
+cannot undo an activity already in flight. These checks are not a substitute for
+a real reviewer using the browser page or for a multi-day waiting test.
 
 For load testing, set review mode to `always`, one approval, an expiry of at least
 two hours, and release to `gold`. Confirm the live worker has these settings before
@@ -509,18 +835,17 @@ list response time, time to approve all and cases that needed attention.
 python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --timeout-seconds 3600 --journal eval-reports/load.json
 ```
 
-The journal reserves the run before its first upload and each approval before its
-POST. The tool reports completion only after every reserved case reaches gold.
+The journal records the run before its first upload and each approval before its
+POST. The tool reports completion only after every recorded case reaches gold.
 It checks pending acknowledgements by reading case state.
 To inspect a full open queue before approvals begin, add `--until-waiting`
 to the first invocation. The journal records `awaiting_approvals` and contains
 the original case IDs. This checkpoint submits zero decisions. Continue with
-`--resume` and omit `--until-waiting` to finish the same cohort.
-An existing journal prevents another load reservation. After interruption, retain
+`--resume` and omit `--until-waiting` to finish the same set of documents.
+An existing journal prevents starting a second run. After interruption, retain
 the journal, input directory and receipt directory together. Continue that same
 run with the same target arguments and `--resume`; each segment is bounded to at
-most 3,600 seconds. If your environment has a separate reservation guard, use its
-authorized continuation procedure for the existing reservation.
+most 3,600 seconds.
 
 ```sh
 python scripts/reviewLoadTest.py --app APP --resource-group GROUP --workers 8 --timeout-seconds 3600 --journal eval-reports/load.json --resume
@@ -535,16 +860,17 @@ approval and has no votes, it can repeat the identical decision once. A late
 first request and its repeat can produce only one vote at that gate. A second
 timeout leaves the journal available for an explicit resume. Older journals
 reuse their original payload. Accepted or pending responses are never resent.
-Pending-confirmation 202 responses, legacy HTTP 503 responses and unknown HTTP
+Pending-confirmation 202 responses, HTTP 503 responses and unknown HTTP
 outcomes are counted separately. A 202 alone is not completion; final case status
-and gold metadata still have to reconcile. The report includes `decisions_recorded` after confirming one distinct, matching approval in the history and votes of each completed case. Timings
-include time between segments. The tool leaves synthetic artifacts for inspection
-and does not purge unrelated data or reduce the 3,000-document count.
+and gold metadata still have to reconcile. The report includes `decisions_recorded`
+after confirming one distinct, matching approval in the history and votes of each
+completed case. Timings include time between segments. The tool leaves synthetic
+files for inspection and does not purge unrelated data or reduce the
+3,000-document count.
 
 API coverage cannot detect a failed review-record write before the first record
 exists. The journal therefore leaves record-write failure counts unknown until
-the reserved source ETags and derived instance IDs are reconciled with complete
-Durable histories. Retain those histories and relevant telemetry for the exact
-run prefix, reporting failed `updateReview` attempts, distinct affected cases,
-other failed activities and unreadable/missing state separately. No load result
-is claimed for this preview.
+the source ETags and derived instance IDs are reconciled with complete Durable
+histories. To report them, keep those histories and the telemetry for the run's
+file prefix, and count failed `updateReview` attempts, distinct affected cases,
+other failed activities and unreadable or missing state separately.
