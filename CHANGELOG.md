@@ -48,9 +48,21 @@
   `REVIEW_AUTH_MODE` follow the deployment. Prompt and review-rule files already in the
   `prompts` container are kept; provisioning uploads `data/prompts.yaml` and
   `data/review.yaml` only when they are missing.
+- The evaluation, including `EVAL_ON_DEPLOY`, now also runs a 29-document challenge
+  tier with its own thresholds, so a deploy can fail where it passed before and
+  the check takes longer. `azd env set EVAL_TIERS core` keeps the previous scope.
 - The azd hooks now run Python scripts. Install the
   [deployment hook prerequisites](docs/evaluation.md) named in the README into
   the Python environment the hooks use before running `azd up`.
+
+The golden evaluation has a second tier of 29 synthetic documents, each hard for one
+named reason (competing amounts, currency symbols and separators, day-first and
+foreign-language dates, absent or superseded purchase orders, competing names,
+scans, and a delivery note that is not an invoice). The core 37 keep their bar;
+the challenge tier has its own pass mark and field minima set below the shipped
+prompt's measured scores, and the report names the tier, fields and documents that
+regressed. An expected `null` now scores an invented value as wrong. See
+[evaluation](docs/evaluation.md#tiers).
 
 Fresh installations no longer fail when creating the Cosmos DB account.
 The template enables analytical storage only when `cosmosAnalyticalStorage`

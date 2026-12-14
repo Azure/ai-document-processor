@@ -1,9 +1,11 @@
 # Evaluate extracted fields
 
-The sample contains 37 fictional invoices and their known answers: the original
-25 plus twelve harder cases. A high sample
-score checks the mechanism; it does not estimate accuracy on customer documents.
-Keep customer examples and exported documents in private storage or a private fork.
+The sample has two tiers of fictional invoices with known answers. The core tier
+is 37 documents: the original 25 plus twelve harder cases. The challenge tier,
+in `data/golden/challenge/`, is 29 documents that are each hard for one named
+reason; see [Tiers](#tiers). A high sample score checks the mechanism; it does
+not estimate accuracy on customer documents. Keep customer examples and exported
+documents in private storage or a private fork.
 
 Install Python 3.11 or later and Node.js. The review-page test runs JavaScript
 with the `node` executable. On Linux, install PowerShell 7 (`pwsh`) to run
@@ -35,6 +37,8 @@ exercise the pipeline but still do not establish accuracy on real documents.
 `eval.yaml` defines match types, tolerances and the pass threshold. Supported
 matches are exact, text, number, date, contains, set and ignore. Missing expected
 fields are wrong; extra output fields are reported without changing the denominator.
+An expected `null` means the document does not contain the value: only `null` or
+a blank string is right, and any invented value is wrong, whatever the match type.
 List rows can be matched by a stable key. Field minima must pass along with the
 overall threshold. A complete run with malformed JSON scores its expected fields
 as wrong. An incomplete run exits 2 and publishes no accuracy score.
@@ -71,6 +75,148 @@ or timed-out run can produce late output after cleanup; inspect its run ID befor
 removing those files. Exit 0 means the complete run passed, 1 means it missed a
 threshold, and 2 means evaluation could not finish. A failed check does not undo
 a deployment.
+
+## Tiers
+
+The core tier's documents print every value plainly, so the shipped prompt gets
+nearly every field right and only a badly broken prompt fails it. The challenge tier exists to
+catch the ordinary prompt changes that core cannot see. Each tier is scored on its
+own and must pass its own thresholds; the run passes only if every tier passes.
+The top-level `Overall` score covers all documents and is informational.
+
+| Tier | Folder | Documents | Pass mark | Field minima |
+|---|---|---|---|---|
+| core | `data/golden/` | 37 | 0.90 | total 0.95 |
+| challenge | `data/golden/challenge/` | 29 | 0.93 | currency 0.93; invoice_date, purchase_order, total 0.89; invoice_number, marker 0.86; vendor 0.82 |
+
+The top-level `eval` rules in `eval.yaml` are the core tier. Each entry under
+`tiers` names its folder, pass mark and field minima; it inherits the top-level
+match types and tolerances, and its `fields` entries override them per field.
+
+### What the challenge documents cover
+
+`data/golden/challenge/cases.json` records, for each document, the field it
+targets, why it is hard and what a wrong answer looks like.
+
+- Competing amounts: an overdue previous balance added to the amount due, a deposit
+  deducted after the total, a bold early-payment price, a converted US-dollar
+  amount, a void original total, a VAT summary whose totals row has no label,
+  and 62 line items over three pages with carried-forward subtotals.
+- Currency: a euro sign after the amount with `1.234,56` separators, Swiss `4'053.75`,
+  Swedish `kr` with space separators, a pound sign without `GBP`, a dollar sign
+  on an Australian invoice, and French and German invoices.
+- Dates: `07/04/2026` written day first, a date that appears only in a sentence,
+  `3. März 2026`, `12 février 2026`, and a grid where labels and values are in
+  separate rows.
+- Identity: a credit note quoting the original invoice, an invoice number labelled
+  "Document no." next to a cancelled "Invoice no.", an invoice number broken over
+  two lines, a factoring company in a prominent remit-to box, a buyer address set
+  larger than the vendor name, and a vendor name packed with its address.
+- Purchase orders: one absent among contract and order-confirmation numbers, and one
+  revised order that supersedes another.
+- Layout: dense two-column small print full of other amounts and dates, a 100 DPI
+  skewed speckled scan and an upside-down scan with no text layer.
+- A delivery note that is not an invoice: its invoice number, date, total and
+  currency are expected to be `null`.
+
+The expected answers follow these field meanings. `total` is the document's own
+grand total including tax, shipping and discounts, before deducting payments or
+deposits and without earlier balances; a credit note's total is negative.
+`invoice_number` and `invoice_date` belong to the document itself, not to an
+invoice it refers to. `vendor` is the business that issued the document, without
+its address. `currency` is the ISO code, inferred from the symbol and country when
+no code is printed. A value the document does not contain is `null`.
+
+The shipped prompt does not state all of these meanings, and its response schema
+requires a number for `total`, so the delivery note's `total` is always wrong.
+Neither is a fault of the expected answers; they are the measured gap between the
+shipped prompt and a careful reader.
+
+### Read a failing report
+
+The console prints, for each tier, every field score (with its minimum), each
+document with wrong fields, and a verdict that lists the thresholds that were
+missed, then one summary line. This excerpt is from the currency-as-printed
+prompt below:
+
+```text
+[challenge] currency: 23/29 (0.7931, min 0.93)
+[challenge] ch-07-pound-symbol.pdf: wrong fields: currency
+[challenge] 189/203 (0.9310), pass mark 0.93: FAILED: currency 0.7931 below minimum 0.93
+Overall: 0.9610; core 0.9846 passed; challenge 0.9310 FAILED; passed=False
+Regressed: challenge: currency 0.7931 below minimum 0.93
+```
+
+The report JSON has `tiers.<tier>.per_field` and `failures`, and under `documents`
+each document's tier and the expected and actual value of every field, plus the
+raw model output under `outputs`. Look up the document in `cases.json` to see
+whether the wrong answer is the trap it was built to test. Values are kept out of
+the console so deployment logs do not copy document content.
+
+### Add a challenge document
+
+1. Add a drawing function and a `CASES` entry (kind, function, target field, reason,
+   wrong answer) at the end of `scripts/makeChallengeInvoices.py`. Use only
+   invented names, addresses and numbers; make the document hard for one reason.
+2. Delete `data/golden/challenge/` and run `python scripts/makeChallengeInvoices.py`.
+   Existing files regenerate byte for byte; the generator refuses to overwrite a
+   file that is present. `--check` compares the committed files with a fresh
+   generation, and a unit test does the same.
+3. Check the expected answer by reading the rendered page as a careful person
+   would, then run the live evaluation several times. If the shipped prompt fails
+   the document, confirm that the expected answer, not the document, is right.
+   Recalibrate the challenge thresholds as below, because a new document changes
+   the denominators.
+
+### How the thresholds were chosen
+
+Thresholds were set from seven complete runs of the shipped prompt (data/prompts.yaml)
+against one test deployment using the model deployment gpt-5-mini with API
+version 2024-10-21:
+
+| Tier | Lowest | Highest | Runs |
+|---|---|---|---|
+| core | 258/259 (0.9961) | 259/259 | 4 of 7 lost one purchase_order ("Not provided" for 
+ull) |
+| challenge | 193/203 (0.9507) | 197/203 (0.9704) | 193, 194, 195, 196, 196, 197, 197 |
+
+In every run the shipped prompt got the same challenge fields wrong: the delivery
+note's invoice number, date and total, the superseded purchase order (copied with
+its note), and the wrapped invoice number (with a space). Vendor and marker varied:
+up to three documents per run put an address after the vendor name (the remit-to,
+buyer-prominent and letterhead cases) and up to two copied the Marker: label.
+
+The core tier keeps its existing bar. The challenge pass mark is four fields
+(about two points) below the lowest run, and each field minimum is two documents
+below that field's lowest run, rounded down: for example endor was never below
+26/29, so its minimum is 24/29 (0.82). A minimum catches a change that breaks one
+kind of document even when the overall score barely moves.
+
+Five prompt changes were then each run once with --prompt, keeping the schema:
+
+| Prompt change | Core | Challenge | Result |
+|---|---|---|---|
+| Drop "Do not invent missing values" and "or null if not provided" | 256/259, passed | 197/203, passed | not caught; core lost three purchase_order |
+| currency (as printed on the invoice) | 255/259, passed | 189/203; currency 23/29 | challenge fails |
+| invoice_date (as printed on the invoice) | 259/259, passed | 191/203; invoice_date 24/29 | challenge fails |
+| 	otal (number, the amount due) | 258/259, passed | 194/203; total 26/29 | not caught |
+| One-line prompt "Extract the invoice fields as JSON." | 259/259, passed | 191/203; invoice_date 25/29 | challenge fails |
+
+The core tier passed every change; three of the five failed only on the challenge
+tier, and the report named the field and documents. Two realistic changes moved
+only two or three documents and stayed inside the margin. Tighter thresholds would
+catch them but would also fail on the shipped prompt's own variation; add documents
+of that kind instead. Recalibrate after changing documents, model or prompt, and
+treat a failure near a threshold by rerunning before investigating.
+
+### Choose tiers and cost
+
+`--tiers core` or `--tiers core,challenge` selects tiers; the default runs all of
+them. The deploy hook reads `EVAL_TIERS` from the azd environment, so
+`azd env set EVAL_TIERS core` keeps a deploy-time check to the core tier.
+A full run of both tiers (66 documents) took 158 to 187 seconds on a Flex
+Consumption test deployment, including upload, processing and cleanup; the core tier
+alone took about 130 seconds. The challenge tier adds about 30 model calls per run.
 
 ## Check every deployment
 
