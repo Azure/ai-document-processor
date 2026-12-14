@@ -150,6 +150,7 @@ See [find stuck or failed documents](operations.md#find-stuck-or-failed-document
 - **403**: signed in, but without the required role. Assign `Review.Approver` or
   `Review.Operator` (and any per-rule `approver_role`) and get a new token or sign
   in again. See [Entra identity and roles](humanReview.md#entra-identity-and-roles).
+  A 403 with an empty body comes from the platform instead; see the next section.
 - **409** "This case is no longer awaiting review": the case was already decided,
   cancelled, expired or is processing. Read it with `GET /reviews/{id}`.
 - **409** "This identity has already approved this case": a second approval must
@@ -158,10 +159,14 @@ See [find stuck or failed documents](operations.md#find-stuck-or-failed-document
 
 ### Signed-in callers are rejected before the review API
 
-If App Service Authentication logs a client-application denial, the calling
-application is not allowed. Set `REVIEW_AUTH_ALLOWED_CLIENT_IDS` to the callers'
-client IDs and run `azd provision`. The calling application also needs a service
-principal in the tenant. See [Entra identity and roles](humanReview.md#entra-identity-and-roles).
+A 403 with an empty body in Entra mode means the platform (App Service
+Authentication) rejected the calling application, not the review API; the review
+API's own 403 has a JSON `error`. Service principals and managed identities must be
+listed in `REVIEW_AUTH_ALLOWED_CLIENT_IDS`, and once the list is set it must also
+include the review application's own client ID for browser sign-in. Set the
+callers' client IDs and run `azd provision`; changing the azd variable alone
+changes nothing. The token must also come from the app's tenant and carry an `oid`
+claim. See [allowed callers](humanReview.md#allowed-callers).
 
 ### Browser sign-in stopped working after about a month
 

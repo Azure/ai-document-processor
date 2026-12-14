@@ -167,7 +167,7 @@ changed only on the app is replaced by the azd value at the next provision.
 | `RELEASE_CONTAINER` | `RELEASE_CONTAINER` | `gold` | Container for released output. It must already exist; release never creates it |
 | `REVIEW_AUTH_MODE` | derived from `REVIEW_AUTH_CLIENT_ID` | `key` | `key` when the client ID is empty, otherwise `entra` |
 | App Service Authentication client | `REVIEW_AUTH_CLIENT_ID` | empty | Review application (client) ID; selects Entra mode |
-| App Service Authentication allowed callers | `REVIEW_AUTH_ALLOWED_CLIENT_IDS` | empty | Comma-separated caller client IDs; empty keeps the platform default |
+| App Service Authentication allowed callers | `REVIEW_AUTH_ALLOWED_CLIENT_IDS` | empty | Comma-separated client IDs of applications allowed to call in Entra mode; required for service principals and managed identities. See [allowed callers](#allowed-callers) |
 | `REVIEW_AUTH_CLIENT_SECRET` | `REVIEW_AUTH_SECRET_URI` | not set | Key Vault reference to the browser sign-in secret |
 | `REVIEW_PAGE_ENABLED` | `REVIEW_PAGE_ENABLED` | `false` | Serve the review page at `/api/review` |
 | `REVIEW_NOTIFY_URL` | `REVIEW_NOTIFY_SECRET_URI` | not set | Key Vault reference to the HTTPS notification webhook |
@@ -442,17 +442,30 @@ to the Key Vault reference and pass that setting name to the module. On Windows,
 set a Key Vault reference with `--settings @file.json`; see
 [troubleshooting](troubleShootingGuide.md).
 
-App Service can reject a signed caller before the review API sees its roles.
-If the Easy Auth diagnostic reports a client-application denial, set
-`REVIEW_AUTH_ALLOWED_CLIENT_IDS` in the azd environment to a comma-separated
-list of the approved callers' application (client) IDs. For a direct deployment
-of the authentication module, pass the same IDs as the `allowedClientIds` array.
-Include every intended client. For service-to-service calls, use each calling
-application's client ID. For delegated user sign-in, include the application
-that obtains the user's token. The review role assignments below still apply
-to the signed identity. Leaving the setting empty keeps the existing deployment
-default. The template also requires the calling application to have a service
-principal in the tenant (`WEBSITE_AUTH_AAD_REQUIRE_CLIENT_SERVICE_PRINCIPAL=true`).
+#### Allowed callers
+
+App Service Authentication checks the calling application before the review API
+sees the request, and refuses it with HTTP 403 and an empty body.
+`REVIEW_AUTH_ALLOWED_CLIENT_IDS` is a comma-separated list of application (client)
+IDs that becomes the platform's allowed-applications list:
+
+- **Browser users** signing in to the review page are admitted with the list
+  empty.
+- **Service principals and managed identities** calling the API with their own
+  bearer token must be in the list. With the list empty, a service principal with
+  the right audience and roles was refused with 403 and an empty body.
+- **Once the list is set**, only tokens obtained by a listed application are
+  accepted. Include the review application's own client ID (`REVIEW_AUTH_CLIENT_ID`),
+  through which browser users sign in, and every service principal or managed
+  identity that calls the API. Use client IDs, not object IDs.
+
+The list is part of the App Service Authentication configuration, not an app
+setting: after `azd env set REVIEW_AUTH_ALLOWED_CLIENT_IDS ...`, run `azd provision`
+for it to take effect. For a direct deployment of the authentication module, pass
+the same IDs as the `allowedClientIds` array. The template also accepts only tokens
+from the app's tenant (`WEBSITE_AUTH_AAD_ALLOWED_TENANTS`) that carry an `oid` claim
+(`WEBSITE_AUTH_AAD_REQUIRE_CLIENT_SERVICE_PRINCIPAL=true`). The review roles below
+still apply to every admitted caller.
 [Microsoft's App Service authorization policy reference](https://learn.microsoft.com/azure/app-service/configure-authentication-provider-aad#use-a-built-in-authorization-policy)
 
 After enabling sign-in on an Event Grid deployment, upload a **new** flagged
@@ -560,8 +573,15 @@ the review application (for example Cloud Application Administrator).
    Remove-Item role.json
    ```
 
-   Add any `approver_role` your rules require the same way. If
-   `REVIEW_AUTH_ALLOWED_CLIENT_IDS` is set, add `$testAppId` to it and run `azd provision`.
+   Add any `approver_role` your rules require the same way. Then allow the test
+   application through App Service Authentication; without this its requests get
+   HTTP 403 with an empty body (see [allowed callers](#allowed-callers)). Keep the
+   review application's own client ID and any other callers in the list:
+
+   ```powershell
+   azd env set REVIEW_AUTH_ALLOWED_CLIENT_IDS "$(azd env get-value REVIEW_AUTH_CLIENT_ID),$testAppId"
+   azd provision
+   ```
 4. Request a token with the client credentials flow and keep it in the environment:
 
    ```powershell
