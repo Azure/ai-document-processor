@@ -250,8 +250,12 @@ def evaluate_deployment(command, values, group, app):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('phase', choices=('preprovision', 'provision', 'predeploy', 'deploy'))
-    parser.add_argument('--timeout-seconds', type=int, default=1800)
+    parser.epilog = ('Reads the azd environment named by AZURE_ENV_NAME; the azd hooks set it. '
+                     'To run a phase by hand, prefer azd hooks run <hook name>.')
+    parser.add_argument('phase', choices=('preprovision', 'provision', 'predeploy', 'deploy'),
+                        help='provision runs after azd provision; deploy runs after azd deploy')
+    parser.add_argument('--timeout-seconds', type=int, default=1800,
+                        help='Overall deadline in seconds, 1-3600 (default 1800)')
     args = parser.parse_args()
     command = Commands(args.timeout_seconds)
     values = environment(command, require_outputs=args.phase != 'preprovision')

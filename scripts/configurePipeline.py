@@ -9,16 +9,19 @@ import tempfile
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--subscription', required=True)
-    p.add_argument('--tenant', required=True)
-    p.add_argument('--resource-group', required=True)
-    p.add_argument('--app', required=True)
-    p.add_argument('--build-commit', required=True)
-    p.add_argument('--deployment-name', default='pipeline-options')
-    p.add_argument('--multi-modal', action='store_true')
-    p.add_argument('--ai-vision', action='store_true')
-    p.add_argument('--log-content', action='store_true')
-    p.add_argument('--keep-folders', action='store_true')
+    p.epilog = ('Options not given are set to false. The next azd provision resets them to the azd '
+                'environment values.')
+    p.add_argument('--subscription', required=True, help='Expected Azure CLI subscription ID')
+    p.add_argument('--tenant', required=True, help='Expected Azure CLI tenant ID')
+    p.add_argument('--resource-group', required=True, help='Resource group of the function app')
+    p.add_argument('--app', required=True, help='Function app name')
+    p.add_argument('--build-commit', required=True,
+                   help="Value for BUILD_COMMIT; pass the app's current value to keep it")
+    p.add_argument('--deployment-name', default='pipeline-options', help='ARM deployment name (default pipeline-options)')
+    p.add_argument('--multi-modal', action='store_true', help='Set AOAI_MULTI_MODAL=true')
+    p.add_argument('--ai-vision', action='store_true', help='Set AI_VISION_ENABLED=true (unsupported)')
+    p.add_argument('--log-content', action='store_true', help='Set LOG_CONTENT=true')
+    p.add_argument('--keep-folders', action='store_true', help='Set OUTPUT_KEEP_FOLDERS=true')
     args = p.parse_args()
 
     def az(*words):

@@ -38,7 +38,8 @@ def export(api, storage, destination):
 
 if __name__ == '__main__':
     options = parser(__doc__)
-    options.add_argument('--output', type=Path, default=Path('reviewed-candidates'))
+    options.add_argument('--output', type=Path, default=Path('reviewed-candidates'),
+                         help='Output folder (default reviewed-candidates, ignored by Git)')
     args = options.parse_args()
     try:
         sys.exit(export(*clients(args), args.output))

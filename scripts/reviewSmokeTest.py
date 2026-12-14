@@ -165,14 +165,16 @@ def run(args):
 
 if __name__ == '__main__':
     options = parser(__doc__)
-    options.add_argument('--case', required=True)
-    options.add_argument('--check', choices=('restart', 'correction', 'retry', 'cancel'), required=True)
-    options.add_argument('--app', required=True)
-    options.add_argument('--resource-group', required=True)
-    options.add_argument('--corrected', type=Path)
-    options.add_argument('--repair-container')
-    options.add_argument('--gold-container', default='gold')
-    options.add_argument('--report', type=Path, required=True)
+    options.add_argument('--case', required=True, help='ID of an existing synthetic review case')
+    options.add_argument('--check', choices=('restart', 'correction', 'retry', 'cancel'), required=True,
+                         help='Check to run against the case')
+    options.add_argument('--app', required=True, help='Function app name')
+    options.add_argument('--resource-group', required=True, help='Resource group of the function app')
+    options.add_argument('--corrected', type=Path, help='JSON file with the corrected output (correction check)')
+    options.add_argument('--repair-container',
+                         help='Missing release container to create before retrying (retry check)')
+    options.add_argument('--gold-container', default='gold', help='Release container (default gold)')
+    options.add_argument('--report', type=Path, required=True, help='New report file; an existing file is refused')
     try:
         sys.exit(run(options.parse_args()))
     except Exception as error:

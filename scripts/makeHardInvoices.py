@@ -102,5 +102,6 @@ def create(folder):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=Path('data/golden'))
+    parser.add_argument('--output', type=Path, default=Path('data/golden'),
+                        help='Folder for the PDFs and expected answers (default data/golden)')
     create(parser.parse_args().output)

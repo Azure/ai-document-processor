@@ -36,9 +36,10 @@ def make_invoice(folder, index, prefix='invoice'):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=Path('data/golden'))
-    parser.add_argument('--count', type=int, default=25)
-    parser.add_argument('--prefix', default='invoice')
+    parser.add_argument('--output', type=Path, default=Path('data/golden'),
+                        help='Folder for the PDFs and expected answers (default data/golden)')
+    parser.add_argument('--count', type=int, default=25, help='Number of invoices (default 25)')
+    parser.add_argument('--prefix', default='invoice', help='File name prefix (default invoice)')
     args = parser.parse_args()
     for index in range(1, args.count + 1):
         make_invoice(args.output, index, args.prefix)

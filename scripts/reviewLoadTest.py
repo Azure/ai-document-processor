@@ -156,13 +156,14 @@ def run_locked(args):
 
 if __name__ == '__main__':
     options = parser(__doc__)
-    options.add_argument('--journal', type=Path, default=Path('eval-reports/load.json'))
-    options.add_argument('--resume', action='store_true', help='Reconcile and continue the same reserved run')
+    options.add_argument('--journal', type=Path, default=Path('eval-reports/load.json'),
+                         help='Journal file recording the run (default eval-reports/load.json)')
+    options.add_argument('--resume', action='store_true', help='Reconcile and continue the run recorded in the journal')
     options.add_argument('--until-waiting', action='store_true',
                          help='Stop after verifying every case is waiting, before submitting approvals')
-    options.add_argument('--workers', type=int, default=8)
-    options.add_argument('--app', required=True)
-    options.add_argument('--resource-group', required=True)
+    options.add_argument('--workers', type=int, default=8, help='Parallel approval workers (default 8)')
+    options.add_argument('--app', required=True, help='Function app name')
+    options.add_argument('--resource-group', required=True, help='Resource group of the function app')
     try:
         sys.exit(run(options.parse_args()))
     except Exception as error:

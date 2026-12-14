@@ -13,10 +13,14 @@ import uuid
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ('tenant', 'subscription', 'environment', 'hostname'):
-        p.add_argument('--' + name, required=True)
-    p.add_argument('--state', type=Path, default=Path('.review-auth/state.json'))
-    p.add_argument('--vault', help='Owned Key Vault for the optional browser sign-in secret')
+    for name, text in (('tenant', 'Expected Azure CLI tenant ID'),
+                       ('subscription', 'Expected Azure CLI subscription ID'),
+                       ('environment', 'azd environment that receives REVIEW_AUTH_CLIENT_ID'),
+                       ('hostname', 'Function app host name, from the PROCESSING_FUNCTION_URL output')):
+        p.add_argument('--' + name, required=True, help=text)
+    p.add_argument('--state', type=Path, default=Path('.review-auth/state.json'),
+                   help='Local state file used to resume an interrupted run (default .review-auth/state.json)')
+    p.add_argument('--vault', help='Key Vault for the optional browser sign-in secret, which expires after 30 days')
     p.add_argument('--role', action='append', default=[], help='Additional per-rule role, for example Review.Finance')
     args = p.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9.-]+', args.hostname):

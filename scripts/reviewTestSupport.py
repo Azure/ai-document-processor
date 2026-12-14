@@ -10,10 +10,16 @@ from reviewClient import ReviewClient, verify_cli
 
 def parser(description):
     result = argparse.ArgumentParser(description=description)
-    for name, env in (('url', 'REVIEW_URL'), ('tenant', 'AZURE_TENANT_ID'),
-                      ('subscription', 'AZURE_SUBSCRIPTION_ID'), ('storage', 'AZURE_STORAGE_ACCOUNT')):
-        result.add_argument('--' + name, default=os.getenv(env), required=not bool(os.getenv(env)))
-    result.add_argument('--timeout-seconds', type=int, default=3600)
+    for name, env, text in (('url', 'REVIEW_URL', 'Review API base URL ending in /api'),
+                            ('tenant', 'AZURE_TENANT_ID', 'Expected Azure CLI tenant ID'),
+                            ('subscription', 'AZURE_SUBSCRIPTION_ID', 'Expected Azure CLI subscription ID'),
+                            ('storage', 'AZURE_STORAGE_ACCOUNT', 'Data storage account name')):
+        result.add_argument('--' + name, default=os.getenv(env), required=not bool(os.getenv(env)),
+                            help=f'{text}. Defaults to ${env}; required when that is unset.')
+    result.add_argument('--timeout-seconds', type=int, default=3600,
+                        help='Overall deadline in seconds (default 3600)')
+    result.epilog = ('Authenticate the review API with exactly one of the FUNCTION_KEY or '
+                     'REVIEW_ACCESS_TOKEN environment variables.')
     return result
 
 

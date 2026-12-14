@@ -120,11 +120,12 @@ def main():
     from deployHooks import Commands
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--tenant', required=True)
-    parser.add_argument('--subscription', required=True)
-    parser.add_argument('--resource-group', required=True)
-    parser.add_argument('--deployment', default='appconfig')
-    parser.add_argument('--timeout-seconds', type=int, default=600)
+    parser.add_argument('--tenant', required=True, help='Expected Azure CLI tenant ID')
+    parser.add_argument('--subscription', required=True, help='Expected Azure CLI subscription ID')
+    parser.add_argument('--resource-group', required=True, help='Deployment resource group')
+    parser.add_argument('--deployment', default='appconfig',
+                        help='Nested deployment that exposes the privateSeed output (default appconfig)')
+    parser.add_argument('--timeout-seconds', type=int, default=600, help='Overall deadline in seconds (default 600)')
     args = parser.parse_args()
     command = Commands(args.timeout_seconds)
     values = {'AZURE_TENANT_ID': args.tenant, 'AZURE_SUBSCRIPTION_ID': args.subscription,
