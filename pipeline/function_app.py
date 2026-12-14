@@ -262,7 +262,7 @@ def process_blob(context):
                 'path': writeToBlob.output_path(blob_input['name'], blob_input['container'], True, blob_input.get('review_version')),
                 'output': gate['output'], 'released_by': gate['released_by'],
                 'rules_version': ctl['settings']['rules_version'],
-                'released_at': context.current_utc_datetime.isoformat()})
+                'released_at': context.current_utc_datetime.isoformat()}, releases=True)
             yield from finish_case(context, ctl, 'completed', gold_path=released['path'],
                                    gold_container=released['container'], released_by=gate['released_by'])
             return {'case_id': context.instance_id, 'status': 'completed', 'release': released}

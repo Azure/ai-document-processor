@@ -123,7 +123,7 @@ def wait_for_operator(context, ctl, name, error):
     raise CaseEnded('expired', 'operator_wait_expired')
 
 
-def run_step(context, ctl, name, payload):
+def run_step(context, ctl, name, payload, releases=False):
     if not ctl['enabled']:
         return (yield context.call_activity_with_retry(name, ctl['retry'], payload))
     while True:
@@ -138,6 +138,10 @@ def run_step(context, ctl, name, payload):
                     yield step
                 except Exception:
                     pass
+            if releases and step.is_completed and not isinstance(step.result, Exception):
+                # The release already published; record the cancel as too late.
+                yield from save(context, ctl, 'processing', 'cancel_too_late', command_payload(ctl['cancel'].result))
+                return step.result
             cancelled(ctl)
         # task_any succeeds even when its winning child failed (SDK1.7).
         if not isinstance(step.result, Exception):

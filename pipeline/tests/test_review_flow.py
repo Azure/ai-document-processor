@@ -63,7 +63,7 @@ def tiny_workflow(context, rules=None, reasons=None, settings=None):
         gate = yield from review_gate(context, ctl, value, [{'reason': 'always'}] if reasons is None else reasons)
         if gate['status'] != 'approved':
             return gate['status']
-        yield from run_step(context, ctl, 'publish', {'value': gate['output']})
+        yield from run_step(context, ctl, 'publish', {'value': gate['output']}, releases=True)
         yield from finish_case(context, ctl, 'completed')
         return 'completed'
     except CaseEnded as ended:
@@ -236,6 +236,25 @@ def test_cancel_during_activity_allows_no_new_business_step():
     assert drive(context, [{'event': 'ReviewCancel', 'during': 'first', 'body': {'actor': 'operator'}}]) == 'cancelled'
     assert [t.name for t in business(context)] == ['first']
     assert business(context)[0].is_completed
+
+
+def test_cancel_during_successful_release_completes_and_records_late_cancel():
+    context = Context()
+    cancel = {'event': 'ReviewCancel', 'during': 'publish', 'body': {'actor': 'operator', 'command_id': 'late'}}
+    assert drive(context, [decision(), cancel]) == 'completed'
+    assert [t.name for t in business(context)] == ['first', 'publish']
+    final = context.records[-1]
+    assert final['status'] == 'completed'
+    assert not any(r['status'] == 'cancelled' for r in context.records)
+    late = [e for e in final['history'] if e['event'] == 'cancel_too_late']
+    assert late == [{'event': 'cancel_too_late', 'utc': late[0]['utc'], 'actor': 'operator', 'command_id': 'late'}]
+
+
+def test_cancel_during_failed_release_still_cancels():
+    context = Context({'publish': [RuntimeError('ContainerNotFound')]})
+    cancel = {'event': 'ReviewCancel', 'during': 'publish', 'body': {'actor': 'operator'}}
+    assert drive(context, [decision(), cancel]) == 'cancelled'
+    assert [t.name for t in business(context)] == ['first', 'publish']
 
 
 def test_failed_release_retries_only_that_step():

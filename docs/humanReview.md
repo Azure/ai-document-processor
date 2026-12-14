@@ -171,7 +171,9 @@ results. The release activity never creates a missing container. Its stable blob
 path and overwrite semantics make a repeated release idempotent.
 
 Cancel is durable and prevents subsequent steps. It cannot undo an activity already
-running: the orchestration waits for that activity to settle before ending. The
+running: the orchestration waits for that activity to settle before ending. If the
+release succeeds while a cancel is pending, gold is already written, so the case
+completes and history records the cancel as `cancel_too_late`. The
 review helpers also work in other orchestrations; the unit suite runs them from a
 small workflow with no document-pipeline imports. Every wait has a durable timer;
 the flow cancels unused timers and reuses one cancellation event task.
