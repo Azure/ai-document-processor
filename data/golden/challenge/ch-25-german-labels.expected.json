@@ -1,0 +1,9 @@
+{
+  "invoice_number": "RE-2026-1182",
+  "vendor": "Fabrikam Handels GmbH",
+  "invoice_date": "2026-03-03",
+  "purchase_order": "B-44817",
+  "total": 1368.5,
+  "currency": "EUR",
+  "marker": "ZEBRA-CH-00025"
+}

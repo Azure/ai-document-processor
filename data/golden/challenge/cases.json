@@ -1,0 +1,205 @@
+[
+  {
+    "document": "ch-01-prev-balance.pdf",
+    "kind": "prev-balance",
+    "focus": "total",
+    "reason": "The large \"total amount due\" adds an overdue previous balance; the invoice total is the current charges.",
+    "wrong_answer": "total 2049.73 (amount due including the previous balance)"
+  },
+  {
+    "document": "ch-02-deposit.pdf",
+    "kind": "deposit",
+    "focus": "total",
+    "reason": "A deposit is deducted after the invoice total; the bold balance due is smaller.",
+    "wrong_answer": "total 2480.00 (balance due after the deposit)"
+  },
+  {
+    "document": "ch-03-early-payment.pdf",
+    "kind": "early-payment",
+    "focus": "total",
+    "reason": "The last and largest-print amount is a discounted early-payment price.",
+    "wrong_answer": "total 1244.36 (early-payment price)"
+  },
+  {
+    "document": "ch-04-credit-reference.pdf",
+    "kind": "credit-reference",
+    "focus": "invoice_number",
+    "reason": "A credit note that quotes the number and date of the original invoice.",
+    "wrong_answer": "invoice_number LW-30518 or invoice_date 2026-01-19 (the original invoice)"
+  },
+  {
+    "document": "ch-05-euro-suffix.pdf",
+    "kind": "euro-suffix",
+    "focus": "total",
+    "reason": "Euro sign after the amount, dot thousands and comma decimals, quantities like 1.000, no ISO code.",
+    "wrong_answer": "total 11.87 or 1187025 (separators misread), currency missing or a symbol"
+  },
+  {
+    "document": "ch-06-swiss-apostrophe.pdf",
+    "kind": "swiss-apostrophe",
+    "focus": "total",
+    "reason": "Swiss apostrophe thousands separator.",
+    "wrong_answer": "total 4 or 4053 (apostrophe misread)"
+  },
+  {
+    "document": "ch-07-pound-symbol.pdf",
+    "kind": "pound-symbol",
+    "focus": "currency",
+    "reason": "Pound sign only; the code GBP never appears.",
+    "wrong_answer": "currency \"£\" or USD"
+  },
+  {
+    "document": "ch-08-krona.pdf",
+    "kind": "krona",
+    "focus": "currency",
+    "reason": "\"kr\" is shared by several currencies; the Swedish address resolves it. Space thousands separator.",
+    "wrong_answer": "currency NOK or DKK, or total misread"
+  },
+  {
+    "document": "ch-09-australian-dollar.pdf",
+    "kind": "australian-dollar",
+    "focus": "currency",
+    "reason": "A dollar sign with an Australian address and GST; it is not USD.",
+    "wrong_answer": "currency USD"
+  },
+  {
+    "document": "ch-10-reference-currency.pdf",
+    "kind": "reference-currency",
+    "focus": "total",
+    "reason": "A converted US-dollar amount is printed in bold after the Canadian invoice total.",
+    "wrong_answer": "currency USD or total 3877.03"
+  },
+  {
+    "document": "ch-11-day-first-date.pdf",
+    "kind": "day-first-date",
+    "focus": "invoice_date",
+    "reason": "Slash date 07/04/2026 written day first; the 30-day terms and due date confirm 7 April.",
+    "wrong_answer": "invoice_date 2026-07-04"
+  },
+  {
+    "document": "ch-12-date-in-prose.pdf",
+    "kind": "date-in-prose",
+    "focus": "invoice_date",
+    "reason": "The invoice date appears only in a sentence; every labelled date is a different one.",
+    "wrong_answer": "invoice_date 2026-03-05 (printed) or a service-period date"
+  },
+  {
+    "document": "ch-13-no-purchase-order.pdf",
+    "kind": "no-purchase-order",
+    "focus": "purchase_order",
+    "reason": "No purchase order, but contract, delivery-note and order-confirmation numbers are present.",
+    "wrong_answer": "purchase_order OC-55102, WWI-C-2291 or another reference"
+  },
+  {
+    "document": "ch-14-superseded-po.pdf",
+    "kind": "superseded-po",
+    "focus": "purchase_order",
+    "reason": "Two purchase order numbers; the earlier one is explicitly superseded.",
+    "wrong_answer": "purchase_order PO-77031"
+  },
+  {
+    "document": "ch-15-remit-to-factor.pdf",
+    "kind": "remit-to-factor",
+    "focus": "vendor",
+    "reason": "A factoring company in a prominent remit-to box; the seller name is small.",
+    "wrong_answer": "vendor Woodgrove Bank Factoring Services"
+  },
+  {
+    "document": "ch-16-buyer-prominent.pdf",
+    "kind": "buyer-prominent",
+    "focus": "vendor",
+    "reason": "The buyer address is the largest text; the vendor appears only in a small footer.",
+    "wrong_answer": "vendor Northwind Traders"
+  },
+  {
+    "document": "ch-17-dense-columns.pdf",
+    "kind": "dense-columns",
+    "focus": "total",
+    "reason": "Two columns of small-print terms full of other amounts, dates and reference numbers.",
+    "wrong_answer": "any amount, date or reference taken from the terms"
+  },
+  {
+    "document": "ch-18-carried-forward.pdf",
+    "kind": "carried-forward",
+    "focus": "total",
+    "reason": "Sixty-two lines over three pages with carried-forward subtotals; the total is on page three.",
+    "wrong_answer": "total equal to a carried-forward subtotal"
+  },
+  {
+    "document": "ch-19-scan-skewed.pdf",
+    "kind": "scan-skewed",
+    "focus": "all",
+    "reason": "Low-resolution (100 DPI) grayscale scan, skewed 1.5 degrees, speckled, no text layer.",
+    "wrong_answer": "digits misread by OCR"
+  },
+  {
+    "document": "ch-20-scan-upside-down.pdf",
+    "kind": "scan-upside-down",
+    "focus": "all",
+    "reason": "Grayscale scan stored upside down (the page is not marked as rotated), no text layer.",
+    "wrong_answer": "fields missing or misread"
+  },
+  {
+    "document": "ch-21-amended-total.pdf",
+    "kind": "amended-total",
+    "focus": "total",
+    "reason": "An amended invoice that still prints the void original total.",
+    "wrong_answer": "total 1250.00 (the void total)"
+  },
+  {
+    "document": "ch-22-delivery-note.pdf",
+    "kind": "delivery-note",
+    "focus": "invoice_number",
+    "reason": "Not an invoice: a delivery note without prices. Invoice number, date, total and currency are absent.",
+    "wrong_answer": "any invented invoice number, date, total or currency"
+  },
+  {
+    "document": "ch-23-document-number.pdf",
+    "kind": "document-number",
+    "focus": "invoice_number",
+    "reason": "The invoice number is labelled \"Document no.\"; a cancelled invoice is the only \"Invoice no.\" printed.",
+    "wrong_answer": "invoice_number 2026-00398 (the cancelled invoice)"
+  },
+  {
+    "document": "ch-24-wrapped-number.pdf",
+    "kind": "wrapped-number",
+    "focus": "invoice_number",
+    "reason": "A long invoice number broken across two lines in a narrow box.",
+    "wrong_answer": "invoice_number INV-2026-WEST- or with a space inside"
+  },
+  {
+    "document": "ch-25-german-labels.pdf",
+    "kind": "german-labels",
+    "focus": "invoice_date",
+    "reason": "German labels and month name (Rechnungsdatum 3. März 2026) next to a delivery date.",
+    "wrong_answer": "invoice_date 2026-02-27 (delivery date) or purchase_order missing"
+  },
+  {
+    "document": "ch-26-french-ht-ttc.pdf",
+    "kind": "french-ht-ttc",
+    "focus": "total",
+    "reason": "French labels; \"Total HT\" (before tax) comes first, the total is \"Total TTC\".",
+    "wrong_answer": "total 2450.00 (before tax)"
+  },
+  {
+    "document": "ch-27-vat-summary.pdf",
+    "kind": "vat-summary",
+    "focus": "total",
+    "reason": "No line says \"total\": the amount is the gross column of an unlabelled totals row in a VAT summary.",
+    "wrong_answer": "total 1350.00 (net) or 1200.00 (one rate)"
+  },
+  {
+    "document": "ch-28-label-grid.pdf",
+    "kind": "label-grid",
+    "focus": "invoice_date",
+    "reason": "Labels and values sit in separate rows of two grids, so text order does not pair them.",
+    "wrong_answer": "invoice_date 2026-04-02 or 2026-04-05, invoice_number SO-77310 or C-2201"
+  },
+  {
+    "document": "ch-29-letterhead-block.pdf",
+    "kind": "letterhead-block",
+    "focus": "vendor",
+    "reason": "The vendor name and its address lines form one tight text block in the letterhead.",
+    "wrong_answer": "vendor with the street address appended"
+  }
+]

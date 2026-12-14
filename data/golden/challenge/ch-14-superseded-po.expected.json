@@ -1,0 +1,9 @@
+{
+  "invoice_number": "CLS-9024",
+  "vendor": "Contoso Lab Supplies",
+  "invoice_date": "2026-04-22",
+  "purchase_order": "PO-77120",
+  "total": 718.0,
+  "currency": "USD",
+  "marker": "ZEBRA-CH-00014"
+}

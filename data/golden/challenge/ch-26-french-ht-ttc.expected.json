@@ -1,0 +1,9 @@
+{
+  "invoice_number": "F-2026-0093",
+  "vendor": "Contoso SARL",
+  "invoice_date": "2026-02-12",
+  "purchase_order": "BC-5521",
+  "total": 2940.0,
+  "currency": "EUR",
+  "marker": "ZEBRA-CH-00026"
+}
