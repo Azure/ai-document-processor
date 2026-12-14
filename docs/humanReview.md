@@ -106,7 +106,8 @@ unreadable numbers and unavailable or malformed rules require human review.
 `approvals_required` is one or two; two approvals must come from different actor
 names and concern the same corrected content. Key mode does not prove two identities.
 
-The API returns JSON. Supply the function key in `x-functions-key`, never in a URL.
+The API returns JSON. API callers supply the function key in `x-functions-key`, not in
+a URL. The optional page is the exception in key mode; see below.
 Set `REVIEW_URL` to the app's HTTPS `/api` URL and keep `FUNCTION_KEY` private.
 
 ```powershell
@@ -309,8 +310,15 @@ Set `REVIEW_PAGE_ENABLED=true` to serve `/api/review`; the default is 404. The
 page uses the same permissions as the API. In browser mode, first visit
 `https://<function-host>/.auth/login/aad?post_login_redirect_uri=/api/review`.
 It lists cases, downloads the original, edits proposed JSON, and submits the
-four commands. Key-mode users can enter a key held only in page memory. The
-server still enforces permissions; hiding a button is not authorization.
+four commands. The server still enforces permissions; hiding a button is not
+authorization.
+
+The page is intended for Entra mode. In key mode the `/api/review` route itself
+requires a function key, and a browser can only send one in the query string
+(`/api/review?code=<key>`), so the key appears in the URL, browser history and
+logs. Use this for testing only. Once loaded, the page holds the key entered in its
+form in memory and sends it in a header for API calls. The page links in
+notifications do not include a key, so in key mode they return 401.
 
 `REVIEW_NOTIFY_URL` is optional. Store its HTTPS address in Key Vault and set
 `REVIEW_NOTIFY_SECRET_URI` for Bicep, or configure an equivalent Key Vault app
