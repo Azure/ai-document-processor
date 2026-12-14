@@ -163,7 +163,8 @@ the POST. Retain the command ID if leaving or reloading the page.
 `POST /reviews/{id}/cancel` accepts `actor`, `comment` and `reason`.
 `POST /reviews/{id}/retry` accepts `actor` and `comment` and is available only in
 `needs_attention`. Both use JSON objects and the same headers as a decision.
-The orchestration alone writes records; HTTP endpoints only deliver Durable events.
+The orchestration alone writes records; the review API only delivers Durable events.
+Durable's own management API can also raise these events; see Keys and trust below.
 The gate accepts both object payloads from REST and JSON-string payloads from the
 Python Durable client, retaining the actor and command ID in either form.
 
@@ -265,10 +266,24 @@ that a signed-in test user with no review role receives HTTP 403.
 | Retry or cancel | `Review.Operator` |
 
 A caller without a sign-in gets 401; a signed-in caller without the required
-role gets 403. The audit actor is the principal's object ID, even if the request
-body supplies another name. Two approvals must come from distinct object IDs.
+role gets 403. For commands sent through the review API, the audit actor is the
+principal's object ID, even if the request body supplies another name. Two
+approvals through the API must come from distinct object IDs.
 A second approval from the same identity returns 409. If a second person changes
 the proposed content, earlier approvals are cleared so both approve the same revision.
+
+### Keys and trust
+
+Role, identity and duplicate-approver checks run only in the review API. The host
+master key and the Durable task-hub key (`systemKeys.durabletask_extension`) can call
+Durable's management API directly and raise `ReviewDecision`, `ReviewRetry` or
+`ReviewCancel` with any `actor` value, bypassing those checks. Function keys can
+reach the same authority: in key mode they call the review API as an operator, and
+the `POST /api/client` response includes management URLs that embed the task-hub
+key. All of these keys therefore carry approval authority. Treat them as
+administrator secrets, do not give them to reviewers or browser clients, and
+rotate them if exposed. In Entra mode with review enabled, `POST /api/client`
+returns only the instance ID, without management URLs.
 
 To verify two-person approval, assign two test users `Review.Approver` and
 any role required by the matched rule. Set `approvals_required: 2` before

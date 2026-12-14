@@ -1,4 +1,5 @@
 import os
+import json
 import logging
 
 import azure.functions as func
@@ -19,6 +20,7 @@ from health import bp as health_routes
 from pipelineUtils.review_start import start_case
 from maintenance import bp as maintenance_routes
 from pipelineUtils.blob_trigger import blob_trigger_source
+from pipelineUtils.review_auth import mode as review_auth_mode
 
 BLOB_TRIGGER_SOURCE = blob_trigger_source(os.environ)
 config = Configuration()
@@ -150,6 +152,10 @@ async def start_orchestrator_http(req: func.HttpRequest, client):
     instance_id = await start_case(client, snapshot_input(blob_input), blob_service_client)
     logging.info(f"Started orchestration with Batch ID = '{instance_id}'.")
 
+    if review_auth_mode() == 'entra' and config.read_env_boolean('HUMAN_REVIEW_ENABLED'):
+        # Management URLs carry the task-hub key, which can raise review events
+        # directly and bypass the identity checks in the review API.
+        return func.HttpResponse(json.dumps({'id': instance_id}), status_code=202, mimetype='application/json')
     response = client.create_check_status_response(req, instance_id)
     return response
 

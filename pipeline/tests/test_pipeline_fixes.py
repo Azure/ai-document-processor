@@ -106,6 +106,36 @@ def test_blob_source_is_a_startup_setting_and_handler_still_uses_existing_start(
     assert calls[0][2] is runtime.blobs.blob_service_client
 
 
+@pytest.mark.parametrize('auth_mode,review,management_urls', [
+    ('entra', 'true', False),
+    ('key', 'true', True),
+    ('entra', 'false', True),
+])
+def test_http_start_hides_management_urls_only_for_entra_review(runtime, monkeypatch, auth_mode, review, management_urls):
+    import asyncio
+    import json
+    import azure.functions as func
+    module = runtime.modules['function_app']
+    monkeypatch.setenv('REVIEW_AUTH_MODE', auth_mode)
+    runtime.values['HUMAN_REVIEW_ENABLED'] = review
+
+    async def start(client, blob, storage):
+        return 'synthetic-case'
+
+    class Client:
+        def create_check_status_response(self, req, instance_id):
+            return func.HttpResponse(json.dumps({'id': instance_id, 'sendEventPostUri': 'https://synthetic.invalid/?code=hub-key'}),
+                                     status_code=202)
+
+    monkeypatch.setattr(module, 'start_case', start)
+    req = func.HttpRequest(method='POST', url='https://synthetic.invalid/api/client', body=b'{"name": "document.pdf"}')
+    result = asyncio.run(module.start_orchestrator_http.build().get_user_function().__wrapped__(req, Client()))
+    body = json.loads(result.get_body())
+    assert result.status_code == 202 and body['id'] == 'synthetic-case'
+    assert ('sendEventPostUri' in body) == management_urls
+    assert ('hub-key' in result.get_body().decode()) == management_urls
+
+
 def test_indexing_refuses_private_flex_before_registering_a_broken_trigger(runtime, monkeypatch):
     monkeypatch.setenv('AZURE_NETWORK_ISOLATION', 'true')
     monkeypatch.setenv('FUNCTION_APP_HOST_PLAN', 'FlexConsumption')
