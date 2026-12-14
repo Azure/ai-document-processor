@@ -74,7 +74,8 @@ a deployment.
 
 ## Check every deployment
 
-The hooks use the Python environment selected by `PYTHON` (or `python` on PATH).
+The hooks use the Python environment selected by `PYTHON`; otherwise the Bash hooks
+use `python3` (or `python`) and the PowerShell hooks use `python` on PATH.
 Install the development requirements there before deployment. Set the existing
 `AZURE_ENV_NAME`, tenant and subscription explicitly. The hook compares the active
 CLI account with the selected environment; it never signs in or switches accounts.

@@ -19,6 +19,11 @@ commands from the VNet. Follow the [private installation guide](privateNetworkin
 ### Verify a fresh installation
 
 Use the shipped invoice prompts and review rules with `HUMAN_REVIEW_ENABLED=true`.
+The check expects the shipped prompt, `data/prompts.yaml`, as `prompts.yaml` in
+the `prompts` container, and the shipped rules, `data/review.yaml`, as
+`review.yaml`. Provisioning keeps existing files there, so an upgraded or
+customized installation may have different ones. In that case, download the
+current files, upload the shipped ones for the check, and restore yours afterwards.
 On the selected installation's data-plane runner, set `AZURE_STORAGE_ACCOUNT`
 to its data account and `REVIEW_URL` to its HTTPS API base ending in `/api`.
 Supply either a review function key or an Entra access token with the approver

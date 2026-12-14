@@ -354,7 +354,7 @@ openai_model = config.get_value("OPENAI_MODEL")
 |-----|-------------|
 | `OPENAI_API_BASE` | AI Foundry/OpenAI endpoint URL |
 | `OPENAI_MODEL` | Model name (e.g., gpt-5-mini) |
-| `OPENAI_API_VERSION` | API version (e.g., 2024-05-01-preview) |
+| `OPENAI_API_VERSION` | API version; provisioning sets `2024-10-21` |
 | `DATA_STORAGE_ENDPOINT` | Blob storage endpoint |
 | `DATA_STORAGE_ACCOUNT_NAME` | Data storage account name |
 | `AI_SERVICES_ENDPOINT` | Document Intelligence / Speech endpoint |

@@ -48,7 +48,9 @@ python scripts/configurePipeline.py --subscription $env:AZURE_SUBSCRIPTION_ID --
 The helper supplies existing settings as a secure deployment parameter and removes
 its temporary parameter file when the command exits. It keeps an existing
 `OPENAI_API_VERSION` and sets the default only when the app has none. It requires an existing CLI
-sign-in and never changes the selected account. Do not run concurrent setting
+sign-in and never changes the selected account. `azd provision` and `azd up` do
+not keep an existing value: the main template sets `OPENAI_API_VERSION` to
+`2024-10-21` in App Configuration and on the app each time. Do not run concurrent setting
 updates against the same app.
 
 Run `python -m pytest -q` and `python -m ruff check .` before deployment. The unit

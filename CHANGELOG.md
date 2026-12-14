@@ -27,6 +27,30 @@
   `azd env set COSMOS_ANALYTICAL_STORAGE true` before redeploying so the template
   keeps matching the account (analytical storage cannot be turned off on an
   existing account).
+- Provisioning sets `OPENAI_API_VERSION` to `2024-10-21` both in App Configuration
+  and as a function app setting; the app setting takes precedence. The value is
+  fixed in `infra/main.bicep`, with no parameter or azd environment variable, so
+  every `azd provision` or `azd up` resets it. To use another version, set the app
+  setting after each provision, for example
+  `az functionapp config appsettings set -g <group> -n <app> --settings OPENAI_API_VERSION=<version>`.
+  `scripts/configurePipeline.py` keeps whatever app setting value it finds; it does
+  not read or change App Configuration.
+- Each provision rewrites every App Configuration key in the `appSettings` list in
+  `infra/main.bicep`, so a value changed by hand in App Configuration is reset
+  (private deployments reapply the same list from the postprovision hook). Keys
+  outside that list are not changed. For `HUMAN_REVIEW_ENABLED`,
+  `COSMOS_DB_REVIEWS_CONTAINER`, `REVIEW_CONFIG_FILE`, `RELEASE_CONTAINER`,
+  `AOAI_MULTI_MODAL`, `AI_VISION_ENABLED`, `LOG_CONTENT` and
+  `OUTPUT_KEEP_FOLDERS`, make lasting changes with `azd env set` using the same
+  name. Others, including `PROMPT_FILE`, `OPENAI_MODEL`, `OPENAI_API_VERSION`,
+  `SAS_TOKEN_EXPIRY_HOURS`, `USE_SAS_TOKEN` and `FINAL_OUTPUT_CONTAINER`, are fixed
+  in the template; change them there. Endpoints, resource names and
+  `REVIEW_AUTH_MODE` follow the deployment. Prompt and review-rule files already in the
+  `prompts` container are kept; provisioning uploads `data/prompts.yaml` and
+  `data/review.yaml` only when they are missing.
+- The azd hooks now run Python scripts. Install the
+  [deployment hook prerequisites](docs/evaluation.md) named in the README into
+  the Python environment the hooks use before running `azd up`.
 
 Fresh installations no longer fail when creating the Cosmos DB account.
 The template enables analytical storage only when `cosmosAnalyticalStorage`
