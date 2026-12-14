@@ -181,8 +181,10 @@ async def command(req: func.HttpRequest, client):
             receipt = recorded_receipt(identifier, record, payload)
             if receipt is not None:
                 return receipt
-        if record['status'] != 'awaiting_review' or any(x['actor'] == payload['actor'] for x in record.get('approvals', [])):
-            return response({'status': record['status'], 'error': 'This decision is no longer available'}, 409)
+        if record['status'] != 'awaiting_review':
+            return response({'status': record['status'], 'error': 'This case is no longer awaiting review'}, 409)
+        if any(x['actor'] == payload['actor'] for x in record.get('approvals', [])):
+            return response({'status': record['status'], 'error': 'This identity has already approved this case'}, 409)
         if any(x.get('reason') == 'invalid_json' for x in record.get('reasons', [])) and payload['decision'] == 'approve' and 'corrected_output' not in payload:
             return response({'error': 'Valid corrected_output is required for invalid model JSON'}, 400)
     elif action == 'retry':

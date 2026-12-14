@@ -49,8 +49,23 @@ def test_sequential_duplicate_decision_returns_409(api, monkeypatch):
     assert first.status_code == 202
     assert json.loads(first.get_body())['confirmation'] == 'recorded'
     assert json.loads(first.get_body())['accepted'] is True
-    assert asyncio.run(endpoint(request(), client)).status_code == 409
+    repeated = asyncio.run(endpoint(request(), client))
+    assert repeated.status_code == 409
+    assert json.loads(repeated.get_body()) == {'status': 'processing', 'error': 'This case is no longer awaiting review'}
     assert len(client.events) == 1
+
+
+def test_repeat_approval_by_the_same_identity_says_so(api, monkeypatch):
+    record = {'id': 'case', 'status': 'awaiting_review', 'revision': 2, 'history': [],
+              'approvals': [{'actor': 'one'}], 'approvals_required': 2}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda identifier: record)
+    client = Client(record)
+    endpoint = api.command.build().get_user_function().__wrapped__
+    result = asyncio.run(endpoint(request(), client))
+    assert result.status_code == 409
+    assert json.loads(result.get_body()) == {'status': 'awaiting_review',
+                                             'error': 'This identity has already approved this case'}
+    assert client.events == []
 
 
 class DelayedClient(Client):
