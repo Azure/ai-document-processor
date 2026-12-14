@@ -56,7 +56,7 @@ def save(context, ctl, status, event, command=None, **fields):
         record.update(ttl=retention, expires=(context.current_utc_datetime + timedelta(seconds=retention)).isoformat())
     record['revision'] += 1
     entry = {'event': event, 'utc': record['updated']}
-    for key in ('actor', 'command_id', 'command_fingerprint', 'comment'):
+    for key in ('actor', 'command_id', 'command_fingerprint', 'comment', 'notification_event'):
         if command.get(key) is not None:
             entry[key] = command[key]
     record['history'].append(entry)
@@ -84,7 +84,9 @@ def notify(context, ctl, event):
         yield context.call_activity_with_retry('notifyReview', ctl['retry'], payload)
     except Exception:
         # Do not copy a transport exception or webhook URL into business history.
-        yield from save(context, ctl, record['status'], 'notification_failed', notification_event=event)
+        # Each history entry names its notification; the top-level field keeps the latest.
+        yield from save(context, ctl, record['status'], 'notification_failed',
+                        {'notification_event': event}, notification_event=event)
 
 
 def next_tick(context, ctl, due):

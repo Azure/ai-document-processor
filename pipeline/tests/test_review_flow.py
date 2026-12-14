@@ -358,6 +358,16 @@ def test_notification_failure_is_recorded_without_blocking_or_leaking_error():
     assert 'secret webhook URL' not in json.dumps(context.records)
 
 
+def test_each_notification_failure_names_its_notification():
+    context = Context({'notifyReview': [RuntimeError('down'), RuntimeError('down')]})
+    assert drive(context, [decision()], settings={'notify_enabled': True}) == 'completed'
+    history = context.records[-1]['history']
+    failed = [(item['event'], item.get('notification_event')) for item in history if item['event'] == 'notification_failed']
+    assert failed == [('notification_failed', 'opened'), ('notification_failed', 'closed')]
+    assert history[-1]['event'] == 'notification_failed' and history[-2]['event'] == 'completed'
+    assert context.records[-1]['notification_event'] == 'closed'
+
+
 def test_retention_applies_only_after_case_finishes():
     context = Context()
     assert drive(context, [decision()], settings={'record_retention_seconds': 86400}) == 'completed'

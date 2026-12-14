@@ -627,8 +627,11 @@ notifications do not include a key, so in key mode they return 401.
 `REVIEW_NOTIFY_SECRET_URI` for Bicep, or configure an equivalent Key Vault app
 setting reference. The address is read inside the activity and is never saved
 in the orchestration input. The trigger snapshots whether notifications are on.
-An unresolved reference or a delivery error is retried and recorded as
-`notification_failed`; review can still finish. Receivers should deduplicate the
+An unresolved reference or a delivery error is retried and recorded as a
+`notification_failed` history entry whose `notification_event` names the
+notification (`opened`, `step_failed`, `reminder` or `closed`); review can still
+finish. A failed `closed` notification adds that entry after the terminal status
+entry, so the last history entry is not always the outcome. Receivers should deduplicate the
 stable `notification_id` or `Idempotency-Key` header.
 
 To stop notifications, clear `REVIEW_NOTIFY_SECRET_URI`, then remove the app
