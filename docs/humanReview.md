@@ -629,8 +629,13 @@ from a VNet-connected runner.
 
 ## Optional page and notifications
 
-Set `REVIEW_PAGE_ENABLED=true` to serve `/api/review`; the default is 404. The
-page uses the same permissions as the API. In browser mode, first visit
+Set `REVIEW_PAGE_ENABLED=true` to serve `/api/review`; the default is 404. With
+azd, run `azd env set REVIEW_PAGE_ENABLED true` and `azd provision`. Without azd,
+set the app setting
+(`az functionapp config appsettings set -g <group> -n <app> --settings REVIEW_PAGE_ENABLED=true`);
+a later `azd provision` resets it to the azd value. Either way the change takes
+effect once the app restarts and the new setting is loaded, which took about three
+minutes in testing; until then the route still returns 404. The page uses the same permissions as the API. In browser mode, first visit
 `https://<function-host>/.auth/login/aad?post_login_redirect_uri=/api/review`.
 It lists cases, downloads the original, edits proposed JSON, and submits the
 four commands. The server still enforces permissions; hiding a button is not
@@ -721,7 +726,8 @@ acknowledgement is reconciled against the same Durable ID before another start.
 Review-off and `_eval/` inputs retain the original start behavior.
 
 A replacement file sends `ReviewCancel` with reason `superseded` to an older open
-case before starting its replacement. `on_new_version: keep_both` disables that
+case before starting its replacement. The older case's history records that
+cancel with actor `system`. `on_new_version: keep_both` disables that
 cancellation. Subsequent versions use a case-ID suffix in their silver and gold
 filenames so they cannot overwrite an earlier case's recorded result. Read the
 paths from the case/release response rather than constructing versioned paths.

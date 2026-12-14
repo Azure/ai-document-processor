@@ -67,8 +67,9 @@ private networking.
 Tools:
 - Azure CLI (`az`)
 - Azure Developer CLI (`azd`), recent enough to provide `azd env config set` and `azd hooks run`
-- Python 3.11, the version the function app runs and CI tests. Install
-  `pipeline/requirements-dev.txt` into the Python environment the deployment hooks use
+- Python 3.11, the version the function app runs and CI tests. The deployment hooks
+  run the interpreter named by `PYTHON`, otherwise `python3` or `python` on PATH
+  (`python` on Windows). Install `pipeline/requirements-dev.txt` into that environment
   (see [deployment hook prerequisites](docs/evaluation.md#check-every-deployment))
 - git; the deploy hook stamps the deployed commit from the checkout
 - On Windows, PowerShell 7.4 or later (`pwsh`); the azd hooks and the PowerShell examples use it.
@@ -162,6 +163,19 @@ azd env config set infra.parameters.vmUserInitialPassword \
     "$(python3 -c 'import secrets; print(secrets.token_hex(16) + "aA7!")')" --no-prompt > /dev/null
 azd up --no-prompt
 ```
+
+`ADP_PRINCIPAL_TYPE` is `User` when you are signed in as yourself and
+`ServicePrincipal` for a service principal; the same blocks work for both.
+
+azd shows the postdeploy hook's output but not the output of the preprovision,
+postprovision and predeploy hooks unless one fails. To confirm that postprovision
+uploaded the prompt and rules files, list the `prompts` container:
+
+```sh
+az storage blob list --auth-mode login --account-name "$(azd env get-value AZURE_STORAGE_ACCOUNT)" --container-name prompts --query "[].name" -o tsv
+```
+
+It should list `prompts.yaml` and `review.yaml`.
 
 If you run `azd up` interactively instead, azd prompts for every value that is not
 set: environment name, subscription, location, resource group, hosting plan, network

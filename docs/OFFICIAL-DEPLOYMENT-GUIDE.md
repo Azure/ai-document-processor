@@ -256,7 +256,13 @@ The `azd up` command runs these hooks automatically (see `azure.yaml`):
 
 The hooks run Python; install their prerequisites as described in
 [evaluation](evaluation.md#check-every-deployment). To re-run one by hand, use
-`azd hooks run <hook name>`.
+`azd hooks run <hook name>`. azd prints the postdeploy hook's output, but shows
+the other hooks' output only when they fail. To confirm the postprovision uploads,
+list the `prompts` container
+(`az storage blob list --auth-mode login --account-name <data storage account> --container-name prompts --query "[].name" -o tsv`);
+it should contain `prompts.yaml` and `review.yaml`. The deployment time azd reports
+covers the code deployment only; the evaluation that the postdeploy hook runs
+afterwards (when `EVAL_ON_DEPLOY=true`) adds its own time.
 
 ---
 
