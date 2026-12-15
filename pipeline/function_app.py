@@ -1,3 +1,4 @@
+import asyncio
 import os
 import json
 import logging
@@ -116,6 +117,10 @@ if os.getenv("AZURE_FUNCTIONS_ENVIRONMENT") == "Development" and BLOB_TRIGGER_SO
         await _handle_blob_trigger(blob, client)
 
 
+def json_error(message, status):
+    return func.HttpResponse(json.dumps({'error': message}), status_code=status, mimetype='application/json')
+
+
 # An HTTP-triggered function with a Durable Functions client binding
 @app.route(route="client")
 @app.durable_client_input(client_name="client")
@@ -139,9 +144,15 @@ async def start_orchestrator_http(req: func.HttpRequest, client):
         blob_uri = body.get("uri")
 
     except ValueError:
-        return func.HttpResponse("Invalid JSON.", status_code=400)
+        return json_error('A JSON object with a non-empty "name" is required', 400)
 
-   
+    try:
+        # Refuse a missing source here rather than failing inside case start.
+        source = blob_service_client.get_blob_client('bronze', blob_name.removeprefix('bronze/'))
+        await asyncio.to_thread(source.get_blob_properties)
+    except ResourceNotFoundError:
+        return json_error(f'No blob named {blob_name} in the bronze container', 404)
+
     blob_input = {
         "name": blob_name,
         "container": "bronze",

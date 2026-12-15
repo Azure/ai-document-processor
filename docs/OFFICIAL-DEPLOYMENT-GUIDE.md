@@ -110,6 +110,9 @@ pipeline/
    - Lists `bronze` once a minute over the storage private endpoint
 3. **HTTP start** (`POST /api/client`)
    - Starts the pipeline for a blob already in `bronze`; body `{"name": "<blob name>"}`
+   - Returns 202 with the instance ID; 404 with a JSON `error` when no such blob is
+     in `bronze`; 400 with a JSON `error` when the body is not a JSON object with a
+     non-empty `name`
    - Useful for testing and external integrations
 4. **Review API** (`/api/reviews...`, `/api/review`) and **health** (`GET /api/health`);
    see [human review](humanReview.md) and [operations](operations.md)

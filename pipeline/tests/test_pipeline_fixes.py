@@ -11,6 +11,21 @@ import fitz
 import pytest
 
 
+class SourceStorage:
+    """Bronze sources for the HTTP start; names in missing do not exist."""
+    def __init__(self):
+        self.missing, self.read = set(), []
+
+    def get_blob_client(self, container, name):
+        def properties():
+            from azure.core.exceptions import ResourceNotFoundError
+            self.read.append((container, name))
+            if name in self.missing:
+                raise ResourceNotFoundError('BlobNotFound')
+            return SimpleNamespace(etag='"synthetic"')
+        return SimpleNamespace(get_blob_properties=properties)
+
+
 @pytest.fixture
 def runtime(monkeypatch, request):
     import azure.durable_functions as df
@@ -40,7 +55,7 @@ def runtime(monkeypatch, request):
     blobs.list_blobs = lambda *args: []
     blobs.get_blob_content = lambda *args, **kwargs: b'system_prompt: extract\nuser_prompt: invoice\n'
     blobs.write_to_blob = lambda *args: True
-    blobs.blob_service_client = object()
+    blobs.blob_service_client = SourceStorage()
     monkeypatch.setitem(sys.modules, 'pipelineUtils.blob_functions', blobs)
     db = ModuleType('pipelineUtils.db')
     db.save_chat_message = lambda *args: None
@@ -555,3 +570,37 @@ def test_process_blob_handles_concurrent_approvals_under_sdk_replay(runtime):
     assert [a['actor'] for a in records[-1]['approvals']] == ['one', 'two']
     assert [e['event'] for e in records[-1]['history'] if e.get('command_id') == 'b'] == ['decision_not_applied']
     assert [name for name, _ in replay.calls].count('releaseReview') == 1
+
+
+def test_http_start_refuses_a_missing_blob_with_404(runtime, monkeypatch):
+    import asyncio
+    import json
+    import azure.functions as func
+    module = runtime.modules['function_app']
+    runtime.blobs.blob_service_client.missing.add('absent.pdf')
+    started = []
+
+    async def start(client, blob, storage):
+        started.append(blob)
+        return 'synthetic-case'
+
+    monkeypatch.setattr(module, 'start_case', start)
+    handler = module.start_orchestrator_http.build().get_user_function().__wrapped__
+    req = func.HttpRequest(method='POST', url='https://synthetic.invalid/api/client', body=b'{"name": "bronze/absent.pdf"}')
+    result = asyncio.run(handler(req, None))
+    assert result.status_code == 404 and result.mimetype == 'application/json'
+    assert 'absent.pdf' in json.loads(result.get_body())['error']
+    assert started == [] and runtime.blobs.blob_service_client.read == [('bronze', 'absent.pdf')]
+
+
+@pytest.mark.parametrize('body', [b'not json', b'[]', b'{}', b'{"name": ""}', b'{"name": 7}'])
+def test_http_start_refuses_a_malformed_request_with_json_400(runtime, body):
+    import asyncio
+    import json
+    import azure.functions as func
+    module = runtime.modules['function_app']
+    handler = module.start_orchestrator_http.build().get_user_function().__wrapped__
+    req = func.HttpRequest(method='POST', url='https://synthetic.invalid/api/client', body=body)
+    result = asyncio.run(handler(req, None))
+    assert result.status_code == 400 and json.loads(result.get_body())['error']
+    assert runtime.blobs.blob_service_client.read == []
