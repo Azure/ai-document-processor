@@ -184,7 +184,9 @@ signed-in account. Set `AZURE_TENANT_ID` with `azd env set` as well, because the
 deployment hooks read it from the azd environment.
 
 To check the installation with review off, upload a PDF to the `bronze` container and
-confirm that `silver/<name>-output.json` appears within a few minutes:
+confirm that `silver/<name>-output.json` appears within a few minutes. With these
+default settings, inputs that share a name in different folders write the same
+output file; see [output names](docs/pipelineConfiguration.md) to keep them apart.
 
 ```sh
 az storage blob upload --auth-mode login --account-name <data-storage-account> --container-name bronze --name invoice-001.pdf --file data/golden/invoice-001.pdf

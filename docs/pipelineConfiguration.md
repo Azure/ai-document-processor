@@ -22,6 +22,21 @@ The full name avoids collisions between folders and file types. With
 `HUMAN_REVIEW_ENABLED=true`, output always uses the folder-preserving name,
 whatever `OUTPUT_KEEP_FOLDERS` says.
 
+With review off and `OUTPUT_KEEP_FOLDERS=false`, files with the same name in
+different folders, or with different extensions, write the same output and the
+last one processed overwrites the others: `bronze/a/x.pdf`, `bronze/b/x.pdf` and
+`bronze/x.png` all write `silver/x-output.json`. If your input can contain such
+names, turn folder preservation on before uploading them:
+
+```sh
+azd env set OUTPUT_KEEP_FOLDERS true
+azd provision
+```
+
+Restart the app afterwards. The change applies to documents that start after the
+new setting is loaded; existing output keeps its name. Anything that reads
+`silver` must then use the folder-preserving names.
+
 Configuration is loaded when each configuration object is initialized. Restart
 the app after changing App Configuration values. App settings take precedence
 unless `allow_environment_variables=false`. The original local development
