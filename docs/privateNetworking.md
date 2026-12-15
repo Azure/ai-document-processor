@@ -46,6 +46,9 @@ azd deploy --no-prompt
 
 The password must be 6-72 characters and contain three of lower case, upper case,
 digits and symbols. It is stored only in the local, Git-ignored azd environment.
+`azd env config set` does not exist in azd 1.14.0, the version the jump VM's
+bootstrap installs: there it prints the `azd env` help and exits 0 without setting
+anything. Run it with a newer azd, not on the jump VM.
 
 For private Flex, use `FlexConsumption` and `PrivateTimerScan` in place of
 `Dedicated` and `LogsAndContainerScan` in the provisioning steps. Use SKU
@@ -170,7 +173,9 @@ Set `principalType` to `ServicePrincipal` for an application or managed identity
 Add any intended `functionAppSKU`, VM image parameters, model region, or alternate
 app/network options to this same file. It is authoritative for subsequent ARM
 reprovisioning: do not substitute `azd provision`, which can reset choices absent
-from the azd parameter mappings. No resource-group Contributor role is granted to
+from the azd parameter mappings. To change a setting or upgrade later, edit this
+file and run the same `az deployment group create` command again (see
+[Upgrade](#upgrade)). No resource-group Contributor role is granted to
 the VM. It receives Reader on the group, Website Contributor on its Function app,
 Blob Data Contributor on its data account, and Data Owner on its App Configuration
 store. These support the private hooks and `azd deploy`, not infrastructure changes.
@@ -274,9 +279,11 @@ and the password is the secret in the
 installs PowerShell 7 (`pwsh`); open a `pwsh` terminal for the commands below,
 which need PowerShell 7.4 or later and do not run in Windows PowerShell 5.1. The bootstrap uses its own SYSTEM
 profile; an interactive user must authenticate explicitly rather than inheriting
-that profile. The bootstrap installs azd 1.14.100, which prints a warning that it is
-out of date on every command; the warning is expected and the commands below work
-with that version. Set the same four `AZURE_*` identity/environment values above and
+that profile. The bootstrap installs the Chocolatey package `azd` 1.14.100, which is
+azd 1.14.0 (`azd version` reports 1.14.0). It prints a warning that it is out of
+date on every command; the warning is expected and the commands below work with
+that version. That version has no `azd env config set`, and none of the VM steps
+use it. Set the same four `AZURE_*` identity/environment values above and
 `TEST_VM_MANAGED_IDENTITY_CLIENT_ID` to the returned client ID. Install the pinned
 development requirements in the Python environment selected by `PYTHON`.
 
@@ -347,22 +354,57 @@ steps such as dependency installation, `azd hooks run postprovision` and
 on the call and is limited to 90 minutes. Put `Set-Location
 C:\github\ai-document-processor` and the environment values at the top of each
 script, because each run starts a new process. Do not put secrets in the script:
-it is stored on the VM resource. The instance view keeps only the last 4 KB of
-output, so write a log file on the VM and read its tail in a later run command.
+it is stored on the VM resource. Run commands use Windows PowerShell 5.1, not
+`pwsh`; start `pwsh -File` from the script for steps that need PowerShell 7. The
+instance view keeps only the last several kilobytes of output, cut at the start,
+so write a log file on the VM and read its tail in a later run command.
+
+Pass the VM's own region with `--location`: when it differs from the resource
+group's, `az vm run-command create` fails with `NotFound` without it.
 
 ```powershell
+$ErrorActionPreference = 'Stop'
 $vm = az vm list -g $env:AZURE_RESOURCE_GROUP --query "[0].name" -o tsv
-az vm run-command create -g $env:AZURE_RESOURCE_GROUP --vm-name $vm --name adp-deploy --script '@handoff.ps1' --async-execution true --timeout-in-seconds 7200 --output none
+$vmLocation = az vm show -g $env:AZURE_RESOURCE_GROUP -n $vm --query location -o tsv
+az vm run-command create -g $env:AZURE_RESOURCE_GROUP --vm-name $vm --location $vmLocation --name adp-deploy --script '@handoff.ps1' --async-execution true --timeout-in-seconds 7200 --output none
+if ($LASTEXITCODE -ne 0) { throw 'Run command was not created' }
 do {
     Start-Sleep -Seconds 30
     $view = az vm run-command show -g $env:AZURE_RESOURCE_GROUP --vm-name $vm --name adp-deploy --instance-view --query instanceView -o json | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or -not $view) { throw 'Run command status unavailable' }
 } while ($view.executionState -in @('Pending', 'Running'))
 $view.executionState; $view.exitCode; $view.output
 az vm run-command delete -g $env:AZURE_RESOURCE_GROUP --vm-name $vm --name adp-deploy --yes
+if ($view.executionState -ne 'Succeeded' -or $view.exitCode -ne 0) { throw "Run command ended $($view.executionState) with exit code $($view.exitCode)" }
 ```
 
 `handoff.ps1` is a local file holding the commands. A VM keeps at most 25 managed
 run commands; delete each one when finished.
+
+#### Upgrade
+
+An installation provisioned ARM first is upgraded the same way, never with
+`azd provision`:
+
+1. Stop new uploads, let running instances finish and drain open review cases
+   (see [safe upgrades](humanReview.md#retention-sampling-and-safe-upgrades)), and
+   read the [upgrade notes](../CHANGELOG.md#upgrade-notes). Add to the parameter
+   file any new parameter they name.
+2. On the provisioning machine, check out the new published commit and run the
+   provisioning block again (the PowerShell block after
+   [ARM parameter names](#arm-parameter-names-for-azd-settings) that ends by
+   printing the VM managed-identity client ID). It writes the commit into `vmSourceCommit` and reruns `az deployment group
+   create`. The VM's script extension uses `vmSourceCommit` as its update tag, so
+   a new commit reruns the bootstrap: it fetches that commit, moves the checkout
+   at `C:\github\ai-document-processor` to it, reinstalls the development
+   requirements and verifies the configuration seed. The bootstrap stops if the
+   checkout has changes to tracked files; leave the VM checkout unedited. An
+   unchanged commit does not rerun it.
+3. On the VM (Bastion or [run commands](#run-the-handoff-without-bastion)), run the
+   handoff block again from the same checkout: it refreshes the azd environment
+   from the deployment outputs, runs the postprovision hook and `azd deploy`.
+4. Check that `GET /api/health` reports the new commit
+   (see [operations](operations.md#check-health-and-the-deployed-commit)).
 
 #### Review sign-in on a private installation
 
@@ -387,8 +429,8 @@ run it depends on browser sign-in:
 
 Then apply the values. In the ARM flow, add `reviewAuthClientId`, any
 `reviewAuthAllowedClientIds` and, for browser sign-in, `reviewAuthSecretUri` to the
-parameter file and run the same `az deployment group create` command again; do not
-run `azd provision`. Also set `REVIEW_AUTH_CLIENT_ID` in the VM's azd environment,
+parameter file and run the same `az deployment group create` command again (see
+[Upgrade](#upgrade) for the command); do not run `azd provision`. Also set `REVIEW_AUTH_CLIENT_ID` in the VM's azd environment,
 because the token examples in the human review guide read it from there. With an existing private runner, run
 `azd provision`. Then stop and start the function app as described in
 [human review](humanReview.md#entra-identity-and-roles).

@@ -29,6 +29,12 @@ open review cases; see [operations](docs/operations.md#upgrade). Then:
   `VM_SOURCE_REPOSITORY` and `VM_SOURCE_COMMIT` to your published fork and a full
   40-character commit before provisioning again. A polling source also starts work
   for blobs already in `bronze`. See [private networking](docs/privateNetworking.md).
+- **ARM-first private installations.** An installation provisioned from a
+  parameter file with `az deployment group create` is not upgraded with
+  `azd provision`: rerun that deployment with `vmSourceCommit` set to the new
+  commit, which reruns the VM bootstrap and moves the VM checkout to it, then run
+  the handoff on the VM again (postprovision hook and `azd deploy`). See
+  [private networking: upgrade](docs/privateNetworking.md#upgrade).
 - **Linux Event Grid subscription name.** Deployments made with the earlier
   `postDeploy.sh` have an Event Grid subscription named
   `bronze-blob-created-<function app name>`. Set `BRONZE_EVENT_SUBSCRIPTION_NAME` to

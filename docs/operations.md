@@ -109,7 +109,7 @@ fewer than `top` instances even when more exist:
 ```powershell
 $headers = @{ 'x-functions-key' = $hubKey }
 do {
-    $page = Invoke-WebRequest "$($root)?runtimeStatus=Failed&top=50&showInput=true" -Headers $headers
+    $page = Invoke-WebRequest -UseBasicParsing "$($root)?runtimeStatus=Failed&top=50&showInput=true" -Headers $headers
     $page.Content | ConvertFrom-Json
     $token = $page.Headers['x-ms-continuation-token'] | Select-Object -First 1
     $headers['x-ms-continuation-token'] = $token
@@ -223,8 +223,17 @@ az cosmosdb sql role assignment create -g <group> -a <cosmos-account> \
   --principal-id <operator-object-id> --scope "/"
 ```
 
-Then run the script below from a machine that can reach the account (on a
-private installation, the jump VM), signed in with `az login` as that identity,
+On a private installation the Cosmos DB account has no public access, so the
+script must run inside the virtual network, for example on the jump VM from its
+checkout, whose `.venv` already has the packages. The VM's managed identity has no
+Cosmos DB data role: either sign in on the VM with `az login` as an identity that
+has the role (such as the deploying identity), or grant the role above to the VM
+identity's principal ID and sign in with
+`az login --identity --client-id <TEST_VM_MANAGED_IDENTITY_CLIENT_ID>`. The role
+assignment itself is a management call and can be made from any machine.
+
+Then run the script below from a machine that can reach the account, signed in
+with `az login` as that identity,
 with the `azure-cosmos` and `azure-identity` packages installed (both are in
 `pipeline/requirements.txt`). Save it as `close_case.py`. Set the environment
 variables `COSMOS_DB_URI` and `COSMOS_DB_DATABASE_NAME` to the function app
@@ -303,10 +312,14 @@ then turn review off. See [turning review off](humanReview.md#turning-review-off
 Before deploying code that changes the orchestration, stop new uploads, let
 running instances finish and drain open review cases
 (see [safe upgrades](humanReview.md#retention-sampling-and-safe-upgrades)). Then
-read the [upgrade notes](../CHANGELOG.md#upgrade-notes) and run `azd provision` and
-`azd deploy` (or `azd up`). On a private installation with a jump VM, set
-`VM_SOURCE_REPOSITORY` and `VM_SOURCE_COMMIT` to the new published commit before
-provisioning again.
+read the [upgrade notes](../CHANGELOG.md#upgrade-notes). For an installation managed
+with azd, run `azd provision` and `azd deploy` (or `azd up`); on a private
+installation provisioned with azd and a jump VM, set `VM_SOURCE_REPOSITORY` and
+`VM_SOURCE_COMMIT` to the new published commit before provisioning again. An
+installation provisioned ARM first (a parameter file and `az deployment group
+create`) is upgraded by rerunning that deployment with the new commit and then the
+handoff on the VM, not with `azd provision`; see
+[private networking: upgrade](privateNetworking.md#upgrade).
 
 ## Uninstall
 

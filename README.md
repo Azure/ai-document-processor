@@ -71,7 +71,9 @@ private networking.
 
 Tools:
 - Azure CLI (`az`)
-- Azure Developer CLI (`azd`), recent enough to provide `azd env config set` and `azd hooks run`
+- Azure Developer CLI (`azd`), recent enough to provide `azd env config set` and `azd hooks run`.
+  The private jump VM's azd 1.14.0 lacks `azd env config set`: there it prints the
+  `azd env` help and exits 0 without setting anything
 - Python 3.11, the version the function app runs and CI tests. The deployment hooks
   run the interpreter named by `PYTHON`, otherwise `python3` or `python` on PATH
   (`python` on Windows). Install `pipeline/requirements-dev.txt` into that environment
