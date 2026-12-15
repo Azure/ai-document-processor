@@ -267,7 +267,7 @@ to select the private ingestion mode for Dedicated or Flex hosting. If creating 
 Public deployments retain the Event Grid default.
 
 - Follow the guide's existing-private-runner flow or its new-VM ARM-first flow; a machine outside the virtual network cannot run the private data-plane hooks
-- After the provisioning pipeline is complete, connect to the Test VM through Bastion in the Azure Portal using the username "adp-user" and the VM password you set
+- After the provisioning pipeline is complete, connect to the Test VM through Bastion in the Azure Portal using the username "adp-user" and the VM password. In the ARM-first flow that is the secret in the Key Vault your parameter file references (see [Key Vault for the VM password](docs/privateNetworking.md#key-vault-for-the-vm-password)); with azd it is the value given to `vmUserInitialPassword` at the prompt or with `azd env config set`. You can also run the on-VM steps with `az vm run-command` instead of Bastion; see [run the handoff without Bastion](docs/privateNetworking.md#run-the-handoff-without-bastion)
 - Open VS Code or Command Terminal
 - Open the bootstrap's checkout, `C:\github\ai-document-processor`, which is at the pinned published commit
 - Initialize the same azd environment and import the exact deployment outputs as shown in the guide; do not copy credentials or the private ARM parameter file

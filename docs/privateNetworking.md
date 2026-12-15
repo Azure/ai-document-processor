@@ -5,9 +5,9 @@ The supported automatic blob-ingestion configurations are:
 | Function hosting | Public endpoint | `BLOB_TRIGGER_SOURCE` | Support |
 | --- | --- | --- | --- |
 | Dedicated or Flex Consumption | Enabled | `EventGrid` (default) | Existing event-driven ingestion |
-| Dedicated | Disabled | `LogsAndContainerScan` | Private polling ingestion |
+| Dedicated | Disabled | `LogsAndContainerScan` | Supported: private polling ingestion |
 | Dedicated | Disabled | `EventGrid` | Refused: Event Grid cannot reach the app |
-| Flex Consumption | Disabled | `PrivateTimerScan` | A monitored timer lists bronze over Private Link |
+| Flex Consumption | Disabled | `PrivateTimerScan` | Supported: a monitored timer lists bronze over Private Link |
 
 Event Grid push does not deliver through private endpoints. VNet integration
 provides outbound connectivity; it does not provide Event Grid an inbound path.
@@ -64,6 +64,38 @@ data-plane hooks and application deployment inside the VNet. Do not run the firs
 `azd provision` from an external laptop: its postprovision hook needs private access
 and the selected seed identity. A failed hook is not a completed provision.
 
+#### Key Vault for the VM password
+
+The ARM flow never prompts for a VM password: the parameter file references a
+secret in a Key Vault you create beforehand. Use a vault outside the deployment's
+resource group (the template creates its own vault, which does not exist yet).
+ARM reads the secret through Azure Resource Manager, so the vault needs template
+deployment enabled, and the deploying identity needs
+`Microsoft.KeyVault/vaults/deploy/action` on it (Owner and Contributor include it;
+Key Vault Secrets User alone does not). Whoever writes the secret needs Key Vault
+Secrets Officer on an RBAC vault. Its network rules must allow Azure Resource
+Manager to read it. See Microsoft's
+[template-secret requirements](https://learn.microsoft.com/en-us/azure/azure-resource-manager/templates/key-vault-parameter).
+
+```powershell
+$vault = 'YOUR_PASSWORD_VAULT'          # globally unique
+$vaultGroup = 'YOUR_PASSWORD_VAULT_GROUP'
+az keyvault create --name $vault --resource-group $vaultGroup --location FUNCTION_AND_VM_REGION --enabled-for-template-deployment true --enable-rbac-authorization true --output none
+$vaultId = az keyvault show --name $vault --resource-group $vaultGroup --query id -o tsv
+# The secret writer: your own object ID here. Allow a few minutes for the role to apply.
+az role assignment create --assignee-object-id PROVISIONER_OBJECT_ID --assignee-principal-type User --role 'Key Vault Secrets Officer' --scope $vaultId --output none
+# Write the password from a file only you can read, then delete the file.
+az keyvault secret set --vault-name $vault --name VM_PASSWORD_SECRET_NAME --file PATH_TO_PASSWORD_FILE --output none
+$vaultId   # goes into the parameter file as EXISTING_PASSWORD_VAULT_RESOURCE_ID
+```
+
+The password must be 6-72 characters and contain three of lower case, upper case,
+digits and symbols. It is the password of the VM user `adp-user` (or `vmUserName`)
+for Bastion sign-in. For an existing vault, run
+`az keyvault update --name $vault --enabled-for-template-deployment true`.
+
+#### Parameter file
+
 Prepare a resolved ARM parameter file outside Git and set `ADP_ARM_PARAMETERS` to
 its absolute path. **Do not pass `infra/main.parameters.json` to Azure CLI**: its
 `${...}` values are azd substitutions, not resolved ARM values. The following example
@@ -80,6 +112,7 @@ placeholders with your existing resource group, location and identity details.
   "parameters": {
     "environmentName": {"value": "PRIVATE_ENVIRONMENT"},
     "location": {"value": "FUNCTION_AND_VM_REGION"},
+    "aoaiLocation": {"value": "MODEL_REGION"},
     "deploymentTags": {"value": {}},
     "principalId": {"value": "PROVISIONER_OBJECT_ID"},
     "principalType": {"value": "User"},
@@ -100,6 +133,17 @@ placeholders with your existing resource group, location and identity details.
 }
 ```
 
+For private Flex Consumption, change these values in the same file (Flex needs SKU
+`FC1`; see the quota notes above):
+
+```json
+    "functionAppHostPlan": {"value": "FlexConsumption"},
+    "functionAppSKU": {"value": "FC1"},
+    "blobTriggerSource": {"value": "PrivateTimerScan"},
+```
+
+`aoaiLocation` is the region of the AI Foundry account and its model deployment;
+use a region with quota for the model, or the same value as `location`.
 Set `principalType` to `ServicePrincipal` for an application or managed identity.
 Add any intended `functionAppSKU`, VM image parameters, model region, or alternate
 app/network options to this same file. It is authoritative for subsequent ARM
@@ -108,6 +152,66 @@ from the azd parameter mappings. No resource-group Contributor role is granted t
 the VM. It receives Reader on the group, Website Contributor on its Function app,
 Blob Data Contributor on its data account, and Data Owner on its App Configuration
 store. These support the private hooks and `azd deploy`, not infrastructure changes.
+
+#### ARM parameter names for azd settings
+
+Other pages give settings as azd environment variables (`azd env set NAME value`).
+In the ARM flow, put the matching parameter in the parameter file instead. This
+table is the complete mapping from `infra/main.parameters.json`; parameters not
+listed take the template defaults in `infra/main.bicep`. Values are strings in azd
+and typed in the parameter file: write `true`, `false` and numbers without quotes.
+
+| azd environment variable | ARM parameter | azd default |
+| --- | --- | --- |
+| `AZURE_ENV_NAME` | `environmentName` |  |
+| `AZURE_LOCATION` | `location` |  |
+| `AZURE_PRINCIPAL_ID` | `principalId` |  |
+| `AZURE_PRINCIPAL_TYPE` | `principalType` | `User` |
+| `APP_CONFIG_PROVISIONING_PRINCIPAL_ID` | `appConfigProvisioningPrincipalId` | empty |
+| `APP_CONFIG_PROVISIONING_PRINCIPAL_TYPE` | `appConfigProvisioningPrincipalType` | `User` |
+| `AZURE_NETWORK_ISOLATION` | `networkIsolation` |  |
+| `FUNCTION_APP_HOST_PLAN` | `functionAppHostPlan` |  |
+| `FUNCTION_APP_SKU` | `functionAppSKU` | empty |
+| `BLOB_TRIGGER_SOURCE` | `blobTriggerSource` | `EventGrid` |
+| `HOSTING_PLAN_NAME_OVERRIDE` | `hostingPlanNameOverride` | empty |
+| `PROCESSING_FUNCTION_APP_NAME_OVERRIDE` | `processingFunctionAppNameOverride` | empty |
+| `PRESERVE_FLEX_INTEGRATION` | `preserveFlexIntegration` | `false` |
+| `ALLOW_STORAGE_KEY_ACCESS` | `allowStorageKeyAccess` | `false` |
+| `AI_VISION_ENABLED` | `ai_vision_enabled` |  |
+| `AZURE_DEPLOY_VM` | `deployVM` |  |
+| `AZURE_DEPLOY_VPN` | `deployVPN` |  |
+| `AZURE_VM_SIZE` | `vmSize` |  |
+| `AZURE_VM_ANTIMALWARE` | `vmAntiMalware` | `true` |
+| `VM_SOURCE_REPOSITORY` | `vmSourceRepository` | `Azure/ai-document-processor` |
+| `VM_SOURCE_COMMIT` | `vmSourceCommit` | empty |
+| `AOAI_LOCATION` | `aoaiLocation` |  |
+| `OPENAI_DEPLOYMENT_CAPACITY` | `openaiDeploymentCapacity` | `100` |
+| `AOAI_MULTI_MODAL` | `multiModal` |  |
+| `LOG_CONTENT` | `logContent` | `false` |
+| `OUTPUT_KEEP_FOLDERS` | `outputKeepFolders` | `false` |
+| `REVIEW_AUTH_CLIENT_ID` | `reviewAuthClientId` | empty |
+| `REVIEW_AUTH_ALLOWED_CLIENT_IDS` | `reviewAuthAllowedClientIds` | empty |
+| `REVIEW_AUTH_SECRET_URI` | `reviewAuthSecretUri` | empty |
+| `REVIEW_NOTIFY_SECRET_URI` | `reviewNotifySecretUri` | empty |
+| `REVIEW_PAGE_ENABLED` | `reviewPageEnabled` | `false` |
+| `HISTORY_RETENTION_DAYS` | `historyRetentionDays` | `0` |
+| `REVIEW_RECORD_RETENTION_DAYS` | `reviewRecordRetentionDays` | `0` |
+| `FUNCTION_MAXIMUM_INSTANCE_COUNT` | `maximumInstanceCount` | `100` |
+| `HUMAN_REVIEW_ENABLED` | `humanReviewEnabled` | `false` |
+| `COSMOS_ANALYTICAL_STORAGE` | `cosmosAnalyticalStorage` | `false` |
+| `COSMOS_DB_REVIEWS_CONTAINER` | `reviewContainerName` | `reviews` |
+| `REVIEW_CONFIG_FILE` | `reviewConfigFile` | `review.yaml` |
+| `RELEASE_CONTAINER` | `releaseContainer` | `gold` |
+
+The `AOAI_REUSE` group of variables (`*_REUSE`, `*_NAME`, `*_RESOURCE_GROUP_NAME`)
+maps to fields of the single `azureReuseConfig` object; see
+`infra/main.parameters.json` for the field names. `vmUserInitialPassword` has no
+variable: azd prompts for it or reads `azd env config set
+infra.parameters.vmUserInitialPassword`; in the ARM flow it is the Key Vault
+reference above. `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
+`AZURE_RESOURCE_GROUP`, `EVAL_ON_DEPLOY`, `EVAL_TIERS` and
+`BRONZE_EVENT_SUBSCRIPTION_NAME` are read by the hooks, not the template; set them
+in the azd environment on the VM.
 
 In PowerShell 7.4 or later, set `AZURE_ENV_NAME`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
 `AZURE_RESOURCE_GROUP` and `ADP_ARM_PARAMETERS` for the intended deployment. Replace
@@ -143,7 +247,9 @@ checks out the pinned commit to `C:\github\ai-document-processor` and logs to
 `C:\WindowsAzure\Logs\adp-bootstrap-*`. Sign in through Bastion and work from that
 checkout with the same environment name. The bootstrap uses its own SYSTEM
 profile; an interactive user must authenticate explicitly rather than inheriting
-that profile. Set the same four `AZURE_*` identity/environment values above and
+that profile. The bootstrap installs azd 1.14.100, which prints a warning that it is
+out of date on every command; the warning is expected and the commands below work
+with that version. Set the same four `AZURE_*` identity/environment values above and
 `TEST_VM_MANAGED_IDENTITY_CLIENT_ID` to the returned client ID. Install the pinned
 development requirements in the Python environment selected by `PYTHON`.
 
@@ -191,6 +297,63 @@ file to the VM. The ordinary postprovision hook verifies/seeds configuration and
 uploads initial prompts; predeploy and postdeploy hooks then run normally. Enable
 `EVAL_ON_DEPLOY` as described in [evaluation](evaluation.md) when validating a release.
 Neither an ARM success nor a VM installation alone establishes an exercised app.
+
+#### Run the handoff without Bastion
+
+Instead of signing in through Bastion, you can run the same commands on the VM
+with `az vm run-command` from the provisioning machine. They run as SYSTEM, which
+suits the managed-identity sign-in above. Use managed run commands
+(`az vm run-command create`) with asynchronous execution and a timeout for long
+steps such as dependency installation, `azd hooks run postprovision` and
+`azd deploy`, then poll for the result; the older `az vm run-command invoke` waits
+on the call and is limited to 90 minutes. Put `Set-Location
+C:\github\ai-document-processor` and the environment values at the top of each
+script, because each run starts a new process. Do not put secrets in the script:
+it is stored on the VM resource. The instance view keeps only the last 4 KB of
+output, so write a log file on the VM and read its tail in a later run command.
+
+```powershell
+$vm = az vm list -g $env:AZURE_RESOURCE_GROUP --query "[0].name" -o tsv
+az vm run-command create -g $env:AZURE_RESOURCE_GROUP --vm-name $vm --name adp-deploy --script '@handoff.ps1' --async-execution true --timeout-in-seconds 7200 --output none
+do {
+    Start-Sleep -Seconds 30
+    $view = az vm run-command show -g $env:AZURE_RESOURCE_GROUP --vm-name $vm --name adp-deploy --instance-view --query instanceView -o json | ConvertFrom-Json
+} while ($view.executionState -in @('Pending', 'Running'))
+$view.executionState; $view.exitCode; $view.output
+az vm run-command delete -g $env:AZURE_RESOURCE_GROUP --vm-name $vm --name adp-deploy --yes
+```
+
+`handoff.ps1` is a local file holding the commands. A VM keeps at most 25 managed
+run commands; delete each one when finished.
+
+#### Review sign-in on a private installation
+
+For Entra mode, register the review application with
+[`scripts/setupReviewAuth.py`](humanReview.md#entra-identity-and-roles). Where to
+run it depends on browser sign-in:
+
+1. **Bearer tokens only (no `--vault`).** The script only calls Microsoft Graph and
+   `azd env set`, so run it from any machine signed in as an identity that can
+   register applications, with an azd environment of the same name. It creates the
+   registration in your tenant and stores its ID as `REVIEW_AUTH_CLIENT_ID` in that
+   environment and prints it as `application_id`.
+2. **Browser sign-in (`--vault`).** The script also stores a client secret in the
+   deployment's Key Vault (`KEY_VAULT_NAME`), which has no public access. Run it
+   from inside the virtual network (for example on the VM, signed in interactively
+   with `az login`, not with the VM's managed identity, which cannot register
+   applications), as an identity that can register applications and write secrets
+   to that vault. The template grants the deploying identity (`principalId`) Key
+   Vault Administrator on it. The script stores the secret's URI as
+   `REVIEW_AUTH_SECRET_URI` in the azd environment and in its state file
+   (`.review-auth/state.json`, `secret_uri`).
+
+Then apply the values. In the ARM flow, add `reviewAuthClientId`, any
+`reviewAuthAllowedClientIds` and, for browser sign-in, `reviewAuthSecretUri` to the
+parameter file and run the same `az deployment group create` command again; do not
+run `azd provision`. Also set `REVIEW_AUTH_CLIENT_ID` in the VM's azd environment,
+because the token examples in the human review guide read it from there. With an existing private runner, run
+`azd provision`. Then stop and start the function app as described in
+[human review](humanReview.md#entra-identity-and-roles).
 
 The VM bootstrap runs unattended as SYSTEM. It does not install GitHub Desktop,
 update WSL, or install editor extensions into that account's profile. These tools
