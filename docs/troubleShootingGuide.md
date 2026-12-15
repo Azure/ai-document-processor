@@ -201,11 +201,13 @@ check the case's Durable instance as described in
 
 A 403 with an empty body in Entra mode means the platform (App Service
 Authentication) rejected the calling application, not the review API; the review
-API's own 403 has a JSON `error`. Service principals and managed identities must be
-listed in `REVIEW_AUTH_ALLOWED_CLIENT_IDS`, and once the list is set it must also
-include the review application's own client ID for browser sign-in. Set the
-callers' client IDs and run `azd provision`; changing the azd variable alone
-changes nothing. The token must also come from the app's tenant and carry an `oid`
+API's own 403 has a JSON `error`. With `REVIEW_AUTH_ALLOWED_CLIENT_IDS` empty,
+service principals and managed identities were refused this way on Flex
+Consumption but admitted on Dedicated; once the list is set, any application not
+in it is refused on both plans. List every calling application and the review
+application's own client ID (needed for browser sign-in), then run
+`azd provision`; changing the azd variable alone changes nothing, and the new list
+took about a minute to apply after provisioning. The token must also come from the app's tenant and carry an `oid`
 claim. See [allowed callers](humanReview.md#allowed-callers).
 
 ### Browser sign-in stopped working after about a month

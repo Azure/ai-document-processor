@@ -169,7 +169,7 @@ changed only on the app is replaced by the azd value at the next provision.
 | `RELEASE_CONTAINER` | `RELEASE_CONTAINER` | `gold` | Container for released output. It must already exist; release never creates it |
 | `REVIEW_AUTH_MODE` | derived from `REVIEW_AUTH_CLIENT_ID` | `key` | `key` when the client ID is empty, otherwise `entra` |
 | App Service Authentication client | `REVIEW_AUTH_CLIENT_ID` | empty | Review application (client) ID; selects Entra mode |
-| App Service Authentication allowed callers | `REVIEW_AUTH_ALLOWED_CLIENT_IDS` | empty | Comma-separated client IDs of applications allowed to call in Entra mode; required for service principals and managed identities. See [allowed callers](#allowed-callers) |
+| App Service Authentication allowed callers | `REVIEW_AUTH_ALLOWED_CLIENT_IDS` | empty | Comma-separated client IDs of applications allowed to call in Entra mode. Recommended: list every calling application and the review application itself. See [allowed callers](#allowed-callers) |
 | `REVIEW_AUTH_CLIENT_SECRET` | `REVIEW_AUTH_SECRET_URI` | not set | Key Vault reference to the browser sign-in secret |
 | `REVIEW_PAGE_ENABLED` | `REVIEW_PAGE_ENABLED` | `false` | Serve the review page at `/api/review` |
 | `REVIEW_NOTIFY_URL` | `REVIEW_NOTIFY_SECRET_URI` | not set | Key Vault reference to the HTTPS notification webhook |
@@ -494,16 +494,22 @@ IDs that becomes the platform's allowed-applications list:
 - **Browser users** signing in to the review page are admitted with the list
   empty.
 - **Service principals and managed identities** calling the API with their own
-  bearer token must be in the list. With the list empty, a service principal with
-  the right audience and roles was refused with 403 and an empty body.
+  bearer token: what an empty list does has differed by hosting plan. On Flex
+  Consumption they were refused with 403 and an empty body until they were
+  listed. On Dedicated they were admitted with the list empty, and the review
+  API then applied its roles (a caller without a review role got the API's own
+  403 with a JSON `error`).
 - **Once the list is set**, only tokens obtained by a listed application are
-  accepted. Include the review application's own client ID (`REVIEW_AUTH_CLIENT_ID`),
-  through which browser users sign in, and every service principal or managed
-  identity that calls the API. Use client IDs, not object IDs.
+  accepted, on both plans; an application left out gets 403 with an empty body.
+
+The configuration that behaves the same on every plan, and the recommended one,
+is to set the list: include the review application's own client ID
+(`REVIEW_AUTH_CLIENT_ID`), through which browser users sign in, and every service
+principal or managed identity that calls the API. Use client IDs, not object IDs.
 
 The list is part of the App Service Authentication configuration, not an app
 setting: after `azd env set REVIEW_AUTH_ALLOWED_CLIENT_IDS ...`, run `azd provision`
-for it to take effect. For a direct deployment of the authentication module, pass
+for it to take effect. A change took about a minute after provisioning finished. For a direct deployment of the authentication module, pass
 the same IDs as the `allowedClientIds` array. The template also accepts only tokens
 from the app's tenant (`WEBSITE_AUTH_AAD_ALLOWED_TENANTS`) that carry an `oid` claim
 (`WEBSITE_AUTH_AAD_REQUIRE_CLIENT_SERVICE_PRINCIPAL=true`). The review roles below
@@ -620,9 +626,9 @@ the review application (for example Cloud Application Administrator).
    application's ID and secret in its own variables, because step 2 overwrites
    `$testAppId` and `$testSecret`.
 
-   Then allow the test applications through App Service Authentication; without
-   this their requests get HTTP 403 with an empty body (see
-   [allowed callers](#allowed-callers)). `azd env set` replaces the whole list, so
+   Then allow the test applications through App Service Authentication. On Flex
+   Consumption, and on any plan once the list is set, an unlisted application gets
+   HTTP 403 with an empty body (see [allowed callers](#allowed-callers)). `azd env set` replaces the whole list, so
    set it once with every caller: the review application's own client ID, each
    test application and any callers you already allow:
 
@@ -633,6 +639,8 @@ the review application (for example Cloud Application Administrator).
    azd env set REVIEW_AUTH_ALLOWED_CLIENT_IDS ($allowed -join ',')
    azd provision
    ```
+
+   Allow about a minute after provisioning before the new list applies.
 4. Request a token with the client credentials flow and keep it in the environment:
 
    ```powershell
