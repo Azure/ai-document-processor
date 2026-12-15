@@ -224,11 +224,18 @@ treat a failure near a threshold by rerunning before investigating.
 `--tiers core` or `--tiers core,challenge` selects tiers; the default runs all of
 them. The deploy hook reads `EVAL_TIERS` from the azd environment, so
 `azd env set EVAL_TIERS core` keeps a deploy-time check to the core tier.
-A full run of both tiers (66 documents), including upload, processing and cleanup,
-took 60 to 187 seconds on test deployments, and the core tier alone
-45 to 130 seconds. The time varies with the hosting plan, the model deployment's
-load and whether the app is warm. The challenge tier adds about 30 model calls per
-run.
+A full run of both tiers (66 documents) started by hand, including upload,
+processing and cleanup, took 60 to 187 seconds on test deployments (about 110
+seconds on Dedicated), and the core tier alone 45 to 130 seconds. A run from the
+deploy hook can take several minutes longer, because uploads reach the app through
+Event Grid or polling and a freshly deployed app starts cold; one deploy-time
+run of both tiers on Dedicated took about 7 minutes 20 seconds. The time varies
+with the hosting plan, the model deployment's load and whether the app is warm.
+The challenge tier adds about 30 model calls per run.
+
+The deploy-time evaluation runs in the postdeploy hook. The duration azd reports
+after `azd up` includes it; after `azd deploy`, azd reports the deployment time
+without it, and the hook's own output follows.
 
 ## Check every deployment
 
