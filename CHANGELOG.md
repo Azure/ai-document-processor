@@ -195,6 +195,9 @@ Human review:
 - Each `notification_failed` history entry names the notification that failed in
   `notification_event` (`opened`, `step_failed`, `reminder` or `closed`).
 - A cancel's `comment` is kept on the `cancelled` history entry; it was dropped.
+- The review page clears the comment box when another case is opened and once a
+  command carrying the comment is accepted. It kept the text, so it could be sent
+  with a decision on a different case. Reloading the same case keeps it.
 - Every 409 from a review command carries an `error`: `This case has ended
   (<status>); the command was not applied` for an ended case,
   `Retry is available only for a case in needs_attention`, and

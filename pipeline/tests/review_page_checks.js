@@ -121,5 +121,53 @@ async function main() {
     await run("act(()=>show('C'))");
     assert.equal(element('title').textContent, 'C.pdf — needs_attention', 'a case without model output still loads');
     assert.equal(element('output').value, '');
+
+    // The comment belongs to the case it was typed for.
+    const comment = element('comment');
+    for (const id of ['F', 'G']) records[id] = {id, document_name: id + '.pdf', status: 'awaiting_review',
+        model_output: {total: 1}, history: [], approvals: [], approvals_required: 2};
+    await run("act(()=>show('F'))");
+    comment.value = 'fixed vendor';
+    await run("act(()=>show('G'))");
+    assert.equal(comment.value, '', 'a comment typed on F is not carried to G');
+    comment.value = 'half typed';
+    await element('refresh').onclick();
+    assert.equal(comment.value, 'half typed', 'reloading the same case keeps the comment');
+    records.G.content_fingerprint = '1111111111111111';
+    handler = (url, options) => {
+        if (options.method !== 'POST') return normal(url);
+        records.G.content_fingerprint = '2222222222222222';
+        return {accepted: true, confirmation: 'recorded', command_id: 'B-changed', applied: false, not_applied: 'content_changed'};
+    };
+    await buttons[0].onclick();
+    assert.equal(posted.get('G').comment, 'half typed');
+    assert.equal(comment.value, 'half typed', 'an approval that was not applied keeps the comment for the next one');
+    handler = (url, options) => options.method === 'POST'
+        ? {accepted: true, confirmation: 'recorded', command_id: 'B-recorded', applied: true} : normal(url);
+    await buttons[0].onclick();
+    assert.equal(posted.get('G').comment, 'half typed');
+    assert.equal(comment.value, '', 'a recorded command clears its comment');
+    let resolveLate;
+    const late = new Promise(resolve => {resolveLate = resolve;});
+    handler = (url, options) => options.method === 'POST' ? late : normal(url);
+    comment.value = 'for G';
+    const lateB = buttons[0].onclick();
+    await tick();
+    await run("act(()=>show('F'))");
+    comment.value = 'for F';
+    resolveLate({accepted: true, confirmation: 'pending', command_id: 'B-pending'});
+    await lateB;
+    assert.equal(comment.value, 'for F', "G's receipt does not clear the comment typed on F");
+    await run("act(()=>show('G'))");
+    assert.equal(comment.value, '');
+    records.H = {...records.F, id: 'H', document_name: 'H.pdf'};
+    await run("act(()=>show('H'))");
+    comment.value = 'pending one';
+    handler = (url, options) => options.method === 'POST'
+        ? {accepted: true, confirmation: 'pending', command_id: 'H-pending'} : normal(url);
+    await buttons[0].onclick();
+    assert.equal(posted.get('H').comment, 'pending one');
+    assert.equal(comment.value, '', 'an accepted command awaiting confirmation clears its comment');
+    handler = normal;
 }
 main().catch(error => {console.error(error); process.exitCode = 1;});
