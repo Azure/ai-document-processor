@@ -7,7 +7,7 @@ import json
 import pytest
 from azure.durable_functions import DurableOrchestrationClient
 from azure.durable_functions.models.utils.df_serialization import df_loads
-from pipelineUtils.review_flow import begin_review, run_step, review_gate, finish_case, CaseEnded, TERMINAL
+from pipelineUtils.review_flow import begin_review, run_step, review_gate, finish_case, CaseEnded
 
 
 class Task:
@@ -81,9 +81,9 @@ def drive(context, signals=(), rules=None, reasons=None, settings=None):
             task = flow.throw(error) if error else flow.send(send)
         except StopIteration as finished:
             assert all(t.is_completed or t.was_cancelled for t in context.timers)
-            # One cancel wait for the whole flow; an ended case listens again only after a cancel arrived.
-            first_cancel = context.events['ReviewCancel'][0]
-            assert len(context.events['ReviewCancel']) == 1 + first_cancel.is_completed
+            # One open wait per command: each delivery re-opens the wait that received it.
+            for waits in context.events.values():
+                assert all(wait.is_completed for wait in waits[:-1])
             return finished.value
         error = None
         if task.kind == 'any':
@@ -95,13 +95,6 @@ def drive(context, signals=(), rules=None, reasons=None, settings=None):
                 continue
             if activity and not during:
                 selected = activity
-            elif not signals and (context.status or {}).get('status') in TERMINAL:
-                # The ended case's late-command window closes with no further commands.
-                selected = next(x for x in task.children if x.kind == 'timer')
-                context.current_utc_datetime = selected.due
-                selected.complete(None)
-                send = selected
-                continue
             else:
                 assert signals, 'Workflow unexpectedly kept waiting'
                 signal = signals.popleft()
@@ -112,10 +105,6 @@ def drive(context, signals=(), rules=None, reasons=None, settings=None):
                 else:
                     selected = next(x for x in task.children if x.name == signal['event'])
                     selected.complete(deepcopy(signal.get('body', {})))
-                    if 'with' in signal:
-                        # A second command delivered in the same batch as this one.
-                        other = context.events[signal['with']['event']][-1]
-                        other.complete(deepcopy(signal['with'].get('body', {})))
                 send = selected
                 continue
         else:
@@ -232,7 +221,7 @@ def test_replayed_decision_cannot_approve_a_correction_after_its_vote_was_cleare
 
 def test_second_person_correction_requires_approval_of_new_revision():
     context = Context()
-    assert drive(context, [decision(), decision('two', corrected_output={'total': 3}), decision()],
+    assert drive(context, [decision(), decision('two', corrected_output={'total': 3}), decision(command_id='again')],
                  {'approvals_required': 2, 'timeout_hours': 1}) == 'completed'
     assert [a['actor'] for a in context.records[-1]['approvals']] == ['two', 'one']
     assert business(context)[-1].payload['value'] == {'total': 3}
@@ -250,60 +239,8 @@ def test_pending_correction_is_recorded_for_the_next_approver():
 def test_correction_back_to_model_output_clears_the_proposal():
     context = Context()
     assert drive(context, [decision('one', corrected_output={'total': 3}), decision('two', corrected_output={'total': 1200}),
-                           decision('one')], {'approvals_required': 2, 'timeout_hours': 1}) == 'completed'
+                           decision('one', command_id='again')], {'approvals_required': 2, 'timeout_hours': 1}) == 'completed'
     assert context.records[-1]['proposed_output'] is None and context.records[-1]['proposed_by'] is None
-
-
-def not_applied(context):
-    return [{k: e.get(k) for k in ('event', 'actor', 'command_id', 'not_applied')}
-            for e in context.records[-1]['history'] if e['event'].endswith('_not_applied')]
-
-
-def test_approval_that_loses_a_race_with_cancel_is_recorded_as_not_applied():
-    context = Context()
-    cancel = {'event': 'ReviewCancel', 'body': {'actor': 'operator', 'command_id': 'stop'}, 'with': decision('two')}
-    assert drive(context, [cancel]) == 'cancelled'
-    assert [t.name for t in business(context)] == ['first']
-    assert context.records[-1]['status'] == 'cancelled' and context.records[-1]['approvals'] == []
-    assert not_applied(context) == [{'event': 'decision_not_applied', 'actor': 'two', 'command_id': 'twoapprove',
-                                     'not_applied': 'case_ended'}]
-
-
-def test_decision_after_rejection_is_recorded_as_not_applied():
-    context = Context()
-    assert drive(context, [decision('one', 'reject'), decision('two')]) == 'rejected'
-    assert [t.name for t in business(context)] == ['first']
-    assert not_applied(context) == [{'event': 'decision_not_applied', 'actor': 'two', 'command_id': 'twoapprove',
-                                     'not_applied': 'case_ended'}]
-    assert context.records[-1]['status'] == 'rejected'
-
-
-def test_cancel_after_completion_is_recorded_as_not_applied():
-    context = Context()
-    late = {'event': 'ReviewCancel', 'body': {'actor': 'operator', 'command_id': 'late-cancel'}}
-    assert drive(context, [decision(), late]) == 'completed'
-    assert not_applied(context) == [{'event': 'cancel_not_applied', 'actor': 'operator', 'command_id': 'late-cancel',
-                                     'not_applied': 'case_ended'}]
-    assert context.records[-1]['status'] == 'completed'
-
-
-def test_retry_that_loses_a_race_with_cancel_is_recorded_as_not_applied():
-    context = Context({'first': [RuntimeError('service unavailable')]})
-    retry = {'event': 'ReviewRetry', 'body': {'actor': 'operator', 'command_id': 'retry-1'}}
-    assert drive(context, [{'event': 'ReviewCancel', 'body': {'actor': 'operator'}}, retry]) == 'cancelled'
-    assert [t.name for t in business(context)] == ['first']
-    assert not_applied(context) == [{'event': 'retry_not_applied', 'actor': 'operator', 'command_id': 'retry-1',
-                                     'not_applied': 'case_ended'}]
-    assert len(context.events['ReviewRetry']) == 2, 'the open retry wait is reused, then reopened'
-
-
-def test_second_approval_from_the_same_actor_is_recorded_as_not_applied():
-    context = Context()
-    assert drive(context, [decision(), decision(command_id='again'), decision('two')],
-                 {'approvals_required': 2, 'timeout_hours': 1}) == 'completed'
-    assert not_applied(context) == [{'event': 'decision_not_applied', 'actor': 'one', 'command_id': 'again',
-                                     'not_applied': 'already_approved_by_actor'}]
-    assert [a['actor'] for a in context.records[-1]['approvals']] == ['one', 'two']
 
 
 def test_cancel_waiting_prevents_release():

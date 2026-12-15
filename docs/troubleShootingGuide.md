@@ -151,11 +151,23 @@ See [find stuck or failed documents](operations.md#find-stuck-or-failed-document
   `Review.Operator` (and any per-rule `approver_role`) and get a new token or sign
   in again. See [Entra identity and roles](humanReview.md#entra-identity-and-roles).
   A 403 with an empty body comes from the platform instead; see the next section.
-- **409** "This case is no longer awaiting review": the case was already decided,
-  cancelled, expired or is processing. Read it with `GET /reviews/{id}`.
+- **409** "This case has ended (<status>); the command was not applied": the case
+  is `completed`, `rejected`, `cancelled` or `expired`. Read it with
+  `GET /reviews/{id}`.
+- **409** "This case is no longer awaiting review": the case was already decided
+  and is processing or waiting for an operator.
 - **409** "This identity has already approved this case": a second approval must
   come from a different identity.
-- **409** on retry: retry is available only for cases in `needs_attention`.
+- **409** "Retry is available only for a case in needs_attention".
+
+### A command stays pending
+
+HTTP 202 with `confirmation: pending` means the command was delivered but not yet
+confirmed. Do not resend it. Poll `GET /reviews/{id}` until its `command_id`
+appears in `history` (the entry's `event` says whether it was applied; a
+`*_not_applied` entry gives the reason in `not_applied`) or the case reaches
+`completed`, `rejected`, `cancelled` or `expired`, in which case the command was
+not applied. See [using the review API](humanReview.md#using-the-review-api).
 
 ### Signed-in callers are rejected before the review API
 

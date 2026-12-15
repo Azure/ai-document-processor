@@ -143,6 +143,13 @@ Human review:
   approved this case`. Both keep the same status code and body shape.
 - The load-test tool can resume an interrupted run without resending an uncertain
   approval, and reports pending, HTTP 503 and unknown outcomes separately.
+- Review commands sent at the same moment, or while a record write or notification
+  is running, no longer break a case. Earlier, a second decision or retry arriving
+  then was handed to every later wait for that event, so the orchestration looped
+  until it failed with `maximum recursion depth exceeded` and the case stayed open.
+  Each command is now handled once, in arrival order; one that cannot apply is
+  recorded as `decision_not_applied` or `retry_not_applied`. A command sent to an
+  ended case returns 409 with `This case has ended`.
 
 Runtime:
 

@@ -224,6 +224,32 @@ def test_cancel_then_approve_is_refused(api, monkeypatch):
     assert [name for name, _ in client.events] == ['ReviewCancel']
 
 
+@pytest.mark.parametrize('action,body', [
+    ('decision', {'decision': 'approve', 'actor': 'one'}),
+    ('decision', {'decision': 'approve', 'actor': 'one', 'command_id': '0b7f2c1e-4d5a-4c3b-9a8e-1f2d3c4b5a69'}),
+    ('retry', {'actor': 'operator'}),
+    ('cancel', {'actor': 'operator'})])
+def test_command_on_an_ended_case_says_the_case_has_ended(api, monkeypatch, action, body):
+    record = {'id': 'case', 'status': 'cancelled', 'revision': 3, 'history': [{'event': 'cancelled'}], 'approvals': []}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda identifier: record)
+    client = Client(record)
+    endpoint = api.command.build().get_user_function().__wrapped__
+    refused = asyncio.run(endpoint(request(action, body), client))
+    assert refused.status_code == 409
+    assert json.loads(refused.get_body()) == {
+        'status': 'cancelled', 'error': 'This case has ended (cancelled); the command was not applied'}
+    assert client.events == []
+
+
+def test_retry_outside_needs_attention_says_why(api, monkeypatch):
+    record = {'id': 'case', 'status': 'awaiting_review', 'revision': 1, 'history': []}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda identifier: record)
+    endpoint = api.command.build().get_user_function().__wrapped__
+    refused = asyncio.run(endpoint(request('retry', {'actor': 'operator'}), Client(record)))
+    assert refused.status_code == 409
+    assert json.loads(refused.get_body())['error'] == 'Retry is available only for a case in needs_attention'
+
+
 def test_cancel_before_first_review_record_reads_the_instance_snapshot(api, monkeypatch):
     record = {'id': 'case', 'status': 'processing', 'revision': 0, 'history': []}
     client = Client(record)

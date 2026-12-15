@@ -330,18 +330,21 @@ def test_document_extraction_failure_waits_for_operator_in_process_blob(runtime)
                                  'review': {'enabled': True}}
     flow = runtime.modules['function_app'].process_blob.build().get_user_function()(context)
     race = next(flow)
-    cancel, extraction = race.children
+    extraction, *waits = race.children
     assert extraction.name == 'runDocIntel'
+    # Every yield keeps one wait open per review command.
+    assert [wait.name for wait in waits] == ['ReviewCancel', 'ReviewDecision', 'ReviewRetry']
     extraction.complete(RuntimeError('Document extraction failed after retries'))
 
-    write = flow.send(extraction)
+    write = flow.send(extraction).children[0]
     assert write.name == 'updateReview'
     assert write.payload['status'] == 'needs_attention'
     assert write.payload['failed_step'] == 'runDocIntel'
     assert write.payload['history'][-1]['event'] == 'step_failed'
-    wait = flow.send({'id': context.instance_id})
-    assert cancel in wait.children
-    assert context.events['ReviewRetry'][0] in wait.children
+    write.complete({'id': context.instance_id})
+    wait = flow.send(write)
+    assert wait.children[0].kind == 'timer'
+    assert all(task in wait.children for task in waits)
     assert [task.name for task in context.calls] == ['runDocIntel', 'updateReview']
     flow.close()
 
@@ -517,3 +520,38 @@ def test_successful_transcription_reads_the_transcription_file(runtime, monkeypa
                                         {'kind': 'Transcription', 'links': {'contentUrl': 'https://c'}}]}),
         SpeechResponse(200, {'combinedRecognizedPhrases': [{'display': 'Hello world.'}]})])
     assert run({'name': 'hello.wav', 'container': 'bronze', 'uri': 'https://data.invalid/bronze/hello.wav'}) == 'Hello world.'
+
+
+def test_process_blob_handles_concurrent_approvals_under_sdk_replay(runtime):
+    import warnings
+    from durable_replay import Replay
+    records = []
+
+    def activity(name, payload):
+        if name == 'updateReview':
+            records.append(payload)
+            return {'id': payload['id']}
+        return {'runDocIntel': 'text', 'callAoai': '{"total": 1}', 'writeToBlob': {'success': True},
+                'evaluateReview': {'output': {'total': 1}, 'reasons': [{'reason': 'flagged'}]},
+                'releaseReview': {'path': 'invoice.pdf-output.json', 'container': 'gold'}}[name]
+
+    orchestrator = runtime.modules['function_app'].process_blob.build().get_user_function()
+    review = {'enabled': True, 'rules': {'approvals_required': 2}, 'release_container': 'gold', 'rules_version': 'v1'}
+    approve = lambda actor, command_id: ('ReviewDecision', {  # noqa: E731
+        'decision': 'approve', 'actor': actor, 'command_id': command_id})
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        replay = Replay(orchestrator, activity, {'name': 'invoice.pdf', 'container': 'bronze', 'review': review})
+        replay.complete_activities()
+        assert records[-1]['status'] == 'awaiting_review'
+        # The same identity twice in one batch, then a second approver.
+        replay.deliver(approve('one', 'a'), approve('one', 'b'))
+        replay.complete_activities()
+        replay.deliver(approve('two', 'c'))
+        replay.complete_activities()
+    assert replay.error is None and replay.done
+    assert replay.output['status'] == 'completed'
+    assert max(replay.timers_per_episode) <= 1
+    assert [a['actor'] for a in records[-1]['approvals']] == ['one', 'two']
+    assert [e['event'] for e in records[-1]['history'] if e.get('command_id') == 'b'] == ['decision_not_applied']
+    assert [name for name, _ in replay.calls].count('releaseReview') == 1

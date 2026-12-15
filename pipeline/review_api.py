@@ -144,6 +144,14 @@ def command_body(req, action, identifier, identity=None):
     return result
 
 
+ENDED = {'completed', 'rejected', 'cancelled', 'expired'}
+
+
+def ended(record):
+    return response({'status': record['status'],
+                     'error': f"This case has ended ({record['status']}); the command was not applied"}, 409)
+
+
 def recorded_receipt(identifier, record, payload):
     for event in (record or {}).get('history', []):
         if event.get('command_id') == payload['command_id']:
@@ -185,6 +193,8 @@ async def command(req: func.HttpRequest, client):
             receipt = recorded_receipt(identifier, record, payload)
             if receipt is not None:
                 return receipt
+        if record['status'] in ENDED:
+            return ended(record)
         if record['status'] != 'awaiting_review':
             return response({'status': record['status'], 'error': 'This case is no longer awaiting review'}, 409)
         if any(x['actor'] == payload['actor'] for x in record.get('approvals', [])):
@@ -192,14 +202,20 @@ async def command(req: func.HttpRequest, client):
         if any(x.get('reason') == 'invalid_json' for x in record.get('reasons', [])) and payload['decision'] == 'approve' and 'corrected_output' not in payload:
             return response({'error': 'Valid corrected_output is required for invalid model JSON'}, 400)
     elif action == 'retry':
+        if record and record['status'] in ENDED:
+            return ended(record)
         if not record or record['status'] != 'needs_attention':
-            return response({'status': record['status'] if record else 'not_found'}, 409)
+            return response({'status': record['status'] if record else 'not_found',
+                             'error': 'Retry is available only for a case in needs_attention'}, 409)
+    elif record and record['status'] in ENDED:
+        return ended(record)
     if 'command_fingerprint' not in payload:
         payload['command_id'] = hashlib.sha256((payload['command_id'] + ':' + str(record.get('revision', 0) if record else 0)).encode()).hexdigest()
     state = await client.get_status(identifier, show_input=action == 'cancel' and not record)
     runtime = getattr(getattr(state, 'runtime_status', None), 'name', '').lower()
     if not state or runtime not in ('running', 'pending', 'suspended'):
-        return response({'status': record['status'] if record else runtime or 'not_found'}, 409)
+        return response({'status': record['status'] if record else runtime or 'not_found',
+                         'error': 'The case is no longer running; the command was not applied'}, 409)
     if action == 'cancel' and not record:
         original = state.input
         if isinstance(original, str):

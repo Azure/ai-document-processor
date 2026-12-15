@@ -300,23 +300,33 @@ race, expire or be superseded by cancellation. Poll `GET /reviews/{id}` and matc
 the `command_id` in `history`, then check the recorded status and outcome. Do not
 resend while pending. Failed event submission does not return an accepted receipt.
 
-A command that reaches the case but does not change it is still recorded, so the
-poll always ends. Its history entry has the command's `command_id` and `actor`, an
-`event` of `decision_not_applied`, `retry_not_applied` or `cancel_not_applied`, and
-`not_applied` giving the reason: `case_ended` when the case had already been
-decided, cancelled, expired or released, `already_approved_by_actor` for a second
-approval by the same identity, and `unknown_decision` for a decision other than
-approve or reject. The case's status and outcome are unchanged. A replayed decision
-with the same command ID then returns `confirmation: recorded` with
-`applied: false` and the same `not_applied` reason. An ended case records late
-commands for 30 seconds after it ends; after that the API returns 409 for new
-commands because the orchestration has finished.
+To confirm a decision, retry or cancel that returned `confirmation: pending`, poll
+`GET /reviews/{id}` until one of these is true:
+
+- The `command_id` appears in `history`. The entry's `event` says what happened.
+  `decision_not_applied` or `retry_not_applied` means the command reached the case
+  but did not change it; `not_applied` gives the reason:
+  - `already_approved_by_actor`: a second approval by the same identity.
+  - `unknown_decision`: a decision other than approve or reject.
+  - `not_awaiting_review`: the review had already been decided or ended.
+  - `not_needs_attention`: the failed step had already been retried, or the case
+    had ended.
+- The case reaches a terminal status (`completed`, `rejected`, `cancelled` or
+  `expired`) without that `command_id` in `history`. The command was not applied.
+
+Commands that reach an open case are handled one at a time in arrival order, each
+once, including several sent at the same moment. A replayed decision whose command
+ID is in history returns `confirmation: recorded`, with `applied: false` and the
+`not_applied` reason when it was not applied. Any command sent to an ended case
+returns 409 with `This case has ended (<status>); the command was not applied`.
 
 A decision that cannot be accepted returns HTTP 409 with the case `status` and
 one of these `error` values:
 
-- `This case is no longer awaiting review`: the case has been decided, cancelled,
-  expired or is processing. Read the case to see its outcome.
+- `This case has ended (<status>); the command was not applied`: the case is
+  `completed`, `rejected`, `cancelled` or `expired`.
+- `This case is no longer awaiting review`: the case has been decided and is
+  processing, or is waiting for an operator. Read the case to see its outcome.
 - `This identity has already approved this case`: the same actor already approved
   a case that needs a second approval. Another person must approve.
 
@@ -329,7 +339,7 @@ Retain the command ID if leaving or reloading the page.
 
 `POST /reviews/{id}/cancel` accepts `actor`, `comment` and `reason`.
 `POST /reviews/{id}/retry` accepts `actor` and `comment` and is available only in
-`needs_attention`; otherwise it returns 409. Both use JSON objects and the same
+`needs_attention`; otherwise it returns 409 with an `error` saying why. Both use JSON objects and the same
 headers as a decision. The orchestration alone writes records; the review API only
 delivers Durable events. Durable's own management API can also raise these events;
 see [Keys and trust](#keys-and-trust). The gate accepts both object payloads from
@@ -349,11 +359,17 @@ path and overwrite semantics make a repeated release idempotent.
 Cancel is durable and prevents subsequent steps. It cannot undo an activity already
 running: the orchestration waits for that activity to settle before ending. If the
 release succeeds while a cancel is pending, gold is already written, so the case
-completes and history records the cancel as `cancel_too_late`. A cancel that
-arrives after the case has ended is recorded as `cancel_not_applied`. The
+completes and history records the cancel as `cancel_too_late`. A cancel sent to an
+ended case returns 409. The
 review helpers also work in other orchestrations; they import nothing from the
-document pipeline. Every wait has a durable timer; the flow cancels unused timers
-and reuses one cancellation event task.
+document pipeline. Every wait has a durable timer; the flow cancels unused timers.
+While a review case runs it always has one open wait for each command event
+(`ReviewDecision`, `ReviewRetry`, `ReviewCancel`), including while an activity or
+timer is pending, and queues delivered commands in arrival order. The Durable
+Functions Python SDK (1.7.0) gives an event that arrives with no open wait to every
+later wait for that name, so a helper that waits for these events in a new
+orchestration must keep the same rule: yield through `wait_for` in
+`pipelineUtils/review_flow.py`.
 
 Do not change orchestration logic under waiting instances without a versioning or
 drain plan. A host restart is supported because activity results, snapshots and

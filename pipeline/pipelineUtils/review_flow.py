@@ -8,10 +8,14 @@ from azure.durable_functions import RetryOptions
 from pipelineUtils.field_diff import corrections
 
 TERMINAL = {'completed', 'rejected', 'cancelled', 'expired'}
-# How long an ended case keeps listening so a command that lost a race is recorded.
-LATE_COMMAND_SECONDS = 30
-NOT_APPLIED = {'ReviewDecision': 'decision_not_applied', 'ReviewRetry': 'retry_not_applied',
-               'ReviewCancel': 'cancel_not_applied'}
+# Every review command the API can raise. Order only fixes iteration order.
+COMMANDS = ('ReviewCancel', 'ReviewDecision', 'ReviewRetry')
+# The phase that can apply each command; outside it the command is recorded as not applied.
+APPLIES_IN = {'ReviewDecision': 'gate', 'ReviewRetry': 'operator'}
+NOT_APPLIED = {'ReviewDecision': ('decision_not_applied', 'not_awaiting_review'),
+               'ReviewRetry': ('retry_not_applied', 'not_needs_attention')}
+# Repeated deliveries of one command tolerated before its wait is closed; see collect().
+REDELIVERY_LIMIT = 10
 
 
 class CaseEnded(Exception):
@@ -36,7 +40,10 @@ def begin_review(context, settings=None, subject=None):
     enabled = bool(settings.get('enabled'))
     return {'enabled': enabled, 'settings': settings, 'rules': settings.get('rules', {}),
             'retry': RetryOptions(5000, 5),
-            'cancel': context.wait_for_external_event('ReviewCancel') if enabled else None,
+            # One open wait per command for the whole case, re-opened after each delivery.
+            'waits': {name: context.wait_for_external_event(name) for name in COMMANDS} if enabled else {},
+            # Delivered commands not yet handled, in arrival order.
+            'inbox': [], 'delivered': {}, 'phase': None,
             'written': False,
             'record': {**(subject or {}), 'id': context.instance_id, 'status': 'processing',
                        'created': context.current_utc_datetime.isoformat() if enabled else None, 'revision': 0,
@@ -44,12 +51,96 @@ def begin_review(context, settings=None, subject=None):
                        'approvals': [], 'corrections': []}}
 
 
+def collect(context, ctl):
+    """Move delivered commands into the inbox and re-open the wait that received each one.
+
+    Durable Functions for Python (verified on 1.7.0) gives an event that arrives while no
+    wait for its name is open to the next wait created for that name, and to every later
+    one as well. A review case therefore never suspends without one open wait per command
+    name: every yield goes through wait_for(), which calls this first. Commands are then
+    handled from the inbox by the phase they apply to, each exactly once.
+    """
+    for name in COMMANDS:
+        wait = ctl['waits'].get(name)
+        if wait is None or not wait.is_completed:
+            continue
+        command = command_payload(wait.result)
+        key = f"{name}:{command.get('command_id') or json.dumps(command, sort_keys=True, default=str)}"
+        count = ctl['delivered'][key] = ctl['delivered'].get(key, 0) + 1
+        if count > REDELIVERY_LIMIT:
+            # Only a redelivery loop repeats one command this often, and a re-opened wait
+            # would receive it again at once. Stop listening for this name rather than spin.
+            ctl['waits'][name] = None
+            continue
+        if count == 1:
+            ctl['inbox'].append((name, command))
+        # Later copies are duplicates of a command already taken (identical requests).
+        ctl['waits'][name] = context.wait_for_external_event(name)
+
+
+def wait_for(context, ctl, task, names=()):
+    """Yield until task completes, or a command named in names is in the inbox.
+
+    Each yield includes every open command wait, so a command that arrives while an
+    activity or timer is pending still has a waiter.
+    """
+    if not ctl['enabled']:
+        try:
+            yield task
+        except Exception:
+            pass
+        return task
+    while True:
+        collect(context, ctl)
+        if task.is_completed or any(name in names for name, _ in ctl['inbox']):
+            return task
+        yield context.task_any([task, *[wait for wait in ctl['waits'].values() if wait is not None]])
+
+
+def take(ctl, *names):
+    """Remove and return the earliest inbox command with one of these names."""
+    for index, (name, command) in enumerate(ctl['inbox']):
+        if name in names:
+            del ctl['inbox'][index]
+            return name, command
+    return None, None
+
+
+def ended_by(command):
+    return CaseEnded('cancelled', command.get('reason', 'operator_cancelled'),
+                     command.get('actor'), command.get('command_id'))
+
+
 def cancelled(ctl):
-    if ctl['enabled'] and ctl['cancel'].is_completed:
-        ctl['cancel_applied'] = True
-        command = command_payload(ctl['cancel'].result)
-        raise CaseEnded('cancelled', command.get('reason', 'operator_cancelled'),
-                        command.get('actor'), command.get('command_id'))
+    if ctl['enabled']:
+        name, command = take(ctl, 'ReviewCancel')
+        if name:
+            raise ended_by(command)
+
+
+def stop(timer):
+    if timer is not None and not timer.is_completed:
+        timer.cancel()
+
+
+def history_entry(event, utc, command):
+    entry = {'event': event, 'utc': utc}
+    for key in ('actor', 'command_id', 'command_fingerprint', 'comment', 'notification_event', 'not_applied'):
+        if command.get(key) is not None:
+            entry[key] = command[key]
+    return entry
+
+
+def record_unusable(ctl, utc):
+    """Add history entries for inbox commands the current phase cannot apply."""
+    kept = []
+    for name, command in ctl['inbox']:
+        if name in APPLIES_IN and APPLIES_IN[name] != ctl['phase']:
+            event, reason = NOT_APPLIED[name]
+            ctl['record']['history'].append(history_entry(event, utc, {**command, 'not_applied': reason}))
+        else:
+            kept.append((name, command))
+    ctl['inbox'] = kept
 
 
 def save(context, ctl, status, event, command=None, **fields):
@@ -60,16 +151,15 @@ def save(context, ctl, status, event, command=None, **fields):
     if status in TERMINAL and retention > 0:
         record.update(ttl=retention, expires=(context.current_utc_datetime + timedelta(seconds=retention)).isoformat())
     record['revision'] += 1
-    entry = {'event': event, 'utc': record['updated']}
-    for key in ('actor', 'command_id', 'command_fingerprint', 'comment', 'notification_event', 'not_applied'):
-        if command.get(key) is not None:
-            entry[key] = command[key]
-    record['history'].append(entry)
+    record_unusable(ctl, record['updated'])
+    record['history'].append(history_entry(event, record['updated'], command))
     ctl['written'] = True
     context.set_custom_status({'status': status, 'revision': record['revision'],
                                'step': record.get('failed_step'),
                                'last_command_id': command.get('command_id')})
-    yield context.call_activity_with_retry('updateReview', ctl['retry'], deepcopy(record))
+    write = yield from wait_for(context, ctl, context.call_activity_with_retry('updateReview', ctl['retry'], deepcopy(record)))
+    if isinstance(write.result, Exception):
+        raise write.result
     if event in {'opened', 'step_failed', 'reminder', *TERMINAL}:
         yield from notify(context, ctl, 'closed' if event in TERMINAL else event)
 
@@ -85,9 +175,8 @@ def notify(context, ctl, event):
                'due': record.get('due'), 'reasons': [
                    {key: reason[key] for key in ('reason', 'rule', 'field', 'op', 'approver_role') if key in reason}
                    for reason in record.get('reasons', [])]}
-    try:
-        yield context.call_activity_with_retry('notifyReview', ctl['retry'], payload)
-    except Exception:
+    sent = yield from wait_for(context, ctl, context.call_activity_with_retry('notifyReview', ctl['retry'], payload))
+    if isinstance(sent.result, Exception):
         # Do not copy a transport exception or webhook URL into business history.
         # Each history entry names its notification; the top-level field keeps the latest.
         yield from save(context, ctl, record['status'], 'notification_failed',
@@ -100,35 +189,12 @@ def next_tick(context, ctl, due):
 
 
 def finish_case(context, ctl, status, command=None, **fields):
+    # Commands still waiting are recorded as not applied in the closing write.
+    ctl['phase'] = None
     if ctl['written'] or status != 'completed':
         yield from save(context, ctl, status, status, command, **fields)
     else:
         context.set_custom_status({'status': status})
-    if ctl['enabled']:
-        yield from record_late_commands(context, ctl, status)
-
-
-def record_late_commands(context, ctl, status):
-    """Record commands that reach an ended case, so a client polling for the command ID finds it."""
-    # Reuse unconsumed waits: a second wait for the same event would not receive it.
-    waits = {'ReviewDecision': ctl.get('decision'), 'ReviewRetry': ctl.get('retry_event'),
-             'ReviewCancel': None if ctl.get('cancel_applied') else ctl['cancel']}
-    waits = {name: task or context.wait_for_external_event(name) for name, task in waits.items()}
-    deadline = context.current_utc_datetime + timedelta(seconds=LATE_COMMAND_SECONDS)
-    while True:
-        for name in [name for name, task in waits.items() if task.is_completed]:
-            command = command_payload(waits[name].result)
-            waits[name] = context.wait_for_external_event(name)
-            if command.get('command_id') and any(
-                    entry.get('command_id') == command['command_id'] for entry in ctl['record']['history']):
-                continue
-            yield from save(context, ctl, status, NOT_APPLIED[name], {**command, 'not_applied': 'case_ended'})
-        if context.current_utc_datetime >= deadline:
-            return
-        tick = context.create_timer(deadline)
-        yield context.task_any([*waits.values(), tick])
-        if not tick.is_completed:
-            tick.cancel()
 
 
 def safe_error(error):
@@ -146,28 +212,34 @@ def safe_error(error):
 
 def wait_for_operator(context, ctl, name, error):
     due = context.current_utc_datetime + timedelta(hours=ctl['rules'].get('operator_wait_hours', 168))
+    # A retry already waiting was sent for an earlier failure; record it before this one opens.
+    record_unusable(ctl, context.current_utc_datetime.isoformat())
+    ctl['phase'] = 'operator'
     # The Functions host logs the activity's full exception; the record gets a summary.
     yield from save(context, ctl, 'needs_attention', 'step_failed', failed_step=name,
                     failure={'step': name, 'attempts': 5, 'error': safe_error(error)}, due=due.isoformat())
-    action = ctl['retry_event'] = context.wait_for_external_event('ReviewRetry')
-    while context.current_utc_datetime < due:
-        cancelled(ctl)
-        tick = context.create_timer(next_tick(context, ctl, due))
-        yield context.task_any([ctl['cancel'], action, tick])
-        if not tick.is_completed:
-            tick.cancel()
-        cancelled(ctl)
+    tick = None
+    while True:
         if context.current_utc_datetime >= due:
+            cancelled(ctl)
             break
-        if action.is_completed:
-            command = command_payload(action.result)
-            ctl['retry_event'] = None
-            if command.get('command_id') and any(x.get('command_id') == command['command_id'] for x in ctl['record']['history']):
-                action = ctl['retry_event'] = context.wait_for_external_event('ReviewRetry')
-                continue
+        command_name, command = take(ctl, 'ReviewCancel', 'ReviewRetry')
+        if command_name == 'ReviewCancel':
+            stop(tick)
+            raise ended_by(command)
+        if command_name == 'ReviewRetry':
+            stop(tick)
+            ctl['phase'] = None
             yield from save(context, ctl, 'processing', 'retry', command, failed_step=None)
             return
-        yield from save(context, ctl, 'needs_attention', 'reminder')
+        if tick is not None and tick.is_completed:
+            tick = None
+            yield from save(context, ctl, 'needs_attention', 'reminder')
+            continue
+        if tick is None:
+            tick = context.create_timer(next_tick(context, ctl, due))
+        yield from wait_for(context, ctl, tick, ('ReviewCancel', 'ReviewRetry'))
+    stop(tick)
     raise CaseEnded('expired', 'operator_wait_expired')
 
 
@@ -176,24 +248,18 @@ def run_step(context, ctl, name, payload, releases=False):
         return (yield context.call_activity_with_retry(name, ctl['retry'], payload))
     while True:
         cancelled(ctl)
-        step = context.call_activity_with_retry(name, ctl['retry'], payload)
-        yield context.task_any([ctl['cancel'], step])
-        if ctl['cancel'].is_completed:
-            # Cancellation does not undo a running activity. Let it settle and
-            # prevent the next business step from being scheduled.
-            if not step.is_completed:
-                try:
-                    yield step
-                except Exception:
-                    pass
-            if releases and step.is_completed and not isinstance(step.result, Exception):
+        # Cancellation does not undo a running activity: the step settles before the
+        # next business step can be scheduled.
+        step = yield from wait_for(context, ctl, context.call_activity_with_retry(name, ctl['retry'], payload))
+        failed = isinstance(step.result, Exception)
+        if releases and not failed:
+            late, command = take(ctl, 'ReviewCancel')
+            if late:
                 # The release already published; record the cancel as too late.
-                ctl['cancel_applied'] = True
-                yield from save(context, ctl, 'processing', 'cancel_too_late', command_payload(ctl['cancel'].result))
-                return step.result
-            cancelled(ctl)
-        # task_any succeeds even when its winning child failed (SDK1.7).
-        if not isinstance(step.result, Exception):
+                yield from save(context, ctl, 'processing', 'cancel_too_late', command)
+            return step.result
+        cancelled(ctl)
+        if not failed:
             return step.result
         yield from wait_for_operator(context, ctl, name, step.result)
 
@@ -206,48 +272,49 @@ def review_gate(context, ctl, output, reasons):
         return {'status': 'approved', 'output': output, 'released_by': 'rule'}
     required = ctl['rules'].get('approvals_required', 1)
     due = context.current_utc_datetime + timedelta(hours=ctl['rules'].get('timeout_hours', 72))
+    ctl['phase'] = 'gate'
     yield from save(context, ctl, 'awaiting_review', 'opened', reasons=reasons,
                     approvals_required=required, due=due.isoformat())
     proposed = output
-    decision = ctl['decision'] = context.wait_for_external_event('ReviewDecision')
-    while context.current_utc_datetime < due:
-        tick = context.create_timer(next_tick(context, ctl, due))
-        yield context.task_any([ctl['cancel'], decision, tick])
-        if not tick.is_completed:
-            tick.cancel()
-        cancelled(ctl)
+    tick = None
+    while True:
         if context.current_utc_datetime >= due:
+            cancelled(ctl)
             break
-        if not decision.is_completed:
-            yield from save(context, ctl, 'awaiting_review', 'reminder')
+        command_name, command = take(ctl, 'ReviewCancel', 'ReviewDecision')
+        if command_name == 'ReviewCancel':
+            stop(tick)
+            raise ended_by(command)
+        if command_name is None:
+            if tick is not None and tick.is_completed:
+                tick = None
+                yield from save(context, ctl, 'awaiting_review', 'reminder')
+                continue
+            if tick is None:
+                tick = context.create_timer(next_tick(context, ctl, due))
+            yield from wait_for(context, ctl, tick, ('ReviewCancel', 'ReviewDecision'))
             continue
-        command = command_payload(decision.result)
-        ctl['decision'] = None
-        # Multiple copies of an in-flight decision can reach the orchestration.
+        # Identical requests can deliver one command twice; collect() keeps the first.
         # A correction may have cleared the original vote from approvals; history persists.
-        if command.get('command_fingerprint') and any(
-                event.get('command_id') == command['command_id'] for event in ctl['record']['history']):
-            decision = ctl['decision'] = context.wait_for_external_event('ReviewDecision')
+        if command.get('command_id') and any(
+                entry.get('command_id') == command['command_id'] for entry in ctl['record']['history']):
             continue
         choice = command.get('decision')
         actor = str(command.get('actor') or 'key-caller')
         command['actor'] = actor
         if choice == 'reject':
+            stop(tick)
             yield from finish_case(context, ctl, 'rejected', command)
             return {'status': 'rejected'}
         already = {entry['actor'] for entry in ctl['record']['approvals']}
         if choice != 'approve' or actor in already:
-            # API checks normally prevent these; record them so the command ID is traceable.
-            if not (command.get('command_id') and any(
-                    entry.get('command_id') == command['command_id'] for entry in ctl['record']['history'])):
-                yield from save(context, ctl, 'awaiting_review', 'decision_not_applied',
-                                {**command, 'not_applied': 'already_approved_by_actor' if choice == 'approve' else 'unknown_decision'})
-            decision = ctl['decision'] = context.wait_for_external_event('ReviewDecision')
+            # The API normally refuses these; concurrent requests can still deliver one.
+            yield from save(context, ctl, 'awaiting_review', 'decision_not_applied',
+                            {**command, 'not_applied': 'already_approved_by_actor' if choice == 'approve' else 'unknown_decision'})
             continue
         candidate = command.get('corrected_output', proposed)
         if not isinstance(candidate, (dict, list)):
             yield from save(context, ctl, 'awaiting_review', 'correction_required', command)
-            decision = ctl['decision'] = context.wait_for_external_event('ReviewDecision')
             continue
         if candidate != proposed and ctl['record']['approvals']:
             # Both people must approve the same content revision.
@@ -261,9 +328,13 @@ def review_gate(context, ctl, output, reasons):
         ctl['record']['approvals'].append({'actor': actor, 'utc': context.current_utc_datetime.isoformat(),
                                            'command_id': command.get('command_id')})
         approved = len(ctl['record']['approvals']) >= required
+        if approved:
+            stop(tick)
+            # Decisions still waiting can no longer count; this write records them.
+            ctl['phase'] = None
         yield from save(context, ctl, 'processing' if approved else 'awaiting_review', 'approved', command)
         if approved:
             return {'status': 'approved', 'output': proposed, 'released_by': 'person'}
-        decision = ctl['decision'] = context.wait_for_external_event('ReviewDecision')
+    stop(tick)
     yield from finish_case(context, ctl, 'expired', reason='review_timeout')
     return {'status': 'expired'}
