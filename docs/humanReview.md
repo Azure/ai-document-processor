@@ -286,12 +286,25 @@ A case can be read at
 the case failed before writing it). When an approver has corrected the output and
 another approval is still required, `proposed_output` and `proposed_by` hold that
 correction; a later approval without `corrected_output` releases `proposed_output`,
-and the page shows it in place of the model output. `GET /reviews/{id}/document`
+and the page shows it in place of the model output. `content_fingerprint` is a
+short ID of the content on offer (`proposed_output`, or the model output when
+there is none). `GET /reviews/{id}/document`
 downloads only the blob recorded for that case, with no SAS URL or arbitrary path
 parameter. The current Python response binding buffers the download and rejects
 documents larger than 50MB with HTTP 413; it is not a streaming response.
 
 After setting `CASE_ID` to a returned case ID:
+
+An approval without `corrected_output` counts only for the content its sender was
+shown. Send the `content_fingerprint` you read the case with as `based_on`; without
+it, the API stamps the approval with the content on offer when it accepts the
+request. If another approver's correction is applied first, the approval is
+recorded as `decision_not_applied` with `content_changed` and does not count: read
+the case again and approve what it now shows. An approval with `corrected_output`
+proposes that content and needs no `based_on`. `based_on` must be the 16
+hexadecimal characters of a `content_fingerprint` (otherwise HTTP 400). Events
+raised directly through the Durable management API carry no `based_on` and are
+counted as before.
 
 ```powershell
 $body = @{ decision = 'approve'; actor = 'demo-reviewer'; comment = 'Checked against the document' } | ConvertTo-Json
@@ -346,6 +359,9 @@ To confirm a decision, retry or cancel that returned `confirmation: pending`, po
   `decision_not_applied` or `retry_not_applied` means the command reached the case
   but did not change it; `not_applied` gives the reason:
   - `already_approved_by_actor`: a second approval by the same identity.
+  - `content_changed`: an approval without `corrected_output` for content that a
+    correction had replaced before it was handled. Read the case and approve
+    again if the new content is right.
   - `unknown_decision`: a decision other than approve or reject.
   - `not_awaiting_review`: the review had already been decided or ended.
   - `not_needs_attention`: the failed step had already been retried, or the case
@@ -419,6 +435,10 @@ completes and history records the cancel as `cancel_too_late`. A cancel sent to 
 ended case returns 409. The
 review helpers also work in other orchestrations; they import nothing from the
 document pipeline. Every wait has a durable timer; the flow cancels unused timers.
+Besides reminder and deadline timers, the workflow uses short internal timers: a
+five-second pause between attempts of a failed activity and a guard timer each
+time it waits again. A case's Durable history therefore holds many more
+`TimerCreated` events than reminders; that is expected, not a fault.
 While a review case runs it always has one open wait for each command event
 (`ReviewDecision`, `ReviewRetry`, `ReviewCancel`), including while an activity or
 timer is pending, and queues delivered commands in arrival order. The Durable
@@ -627,8 +647,11 @@ any role required by the matched rule. Set `approvals_required: 2` before
 uploading a fresh flagged invoice. Have each user sign in to the enabled page
 in a separate browser profile. After the first approval, read the case and
 verify `awaiting_review`, one entry in `approvals`, and no gold output. A
-second approval request from the first identity should return 409. After the
-other user approves the same content, verify two distinct user object IDs in
+second approval request from the first identity should return 409. Both approvals
+always concern the same content: a correction clears earlier approvals, and a
+plain approval sent for content that a correction replaced is recorded with
+`content_changed` and does not count; the page then reloads the case and says so.
+After the other user approves the same content, verify two distinct user object IDs in
 `approvals`, a completed case, and a gold blob with that case ID. Keep the case
 ID, command IDs and gold metadata for your records, and keep tokens, cookies and
 credential-bearing headers out of them.

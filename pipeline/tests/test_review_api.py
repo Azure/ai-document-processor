@@ -379,3 +379,55 @@ def test_decision_that_loses_to_a_cancel_is_reported_as_not_applied(api, monkeyp
     assert json.loads(result.get_body()) == {
         'status': 'cancelled', 'error': 'This case has ended (cancelled); the command was not applied'}
     assert len(client.events) == 1
+
+
+def test_case_read_gives_the_fingerprint_of_the_content_on_offer(api, monkeypatch):
+    from pipelineUtils.field_diff import content_fingerprint
+    monkeypatch.setattr(api, 'blob_service_client', SimpleNamespace(get_blob_client=lambda container, path: SimpleNamespace(
+        download_blob=lambda **kwargs: SimpleNamespace(readall=lambda: b'{"total": 1}'))))
+    record = {'id': 'case', 'status': 'awaiting_review', 'silver_path': 'a.json', 'history': [],
+              'proposed_output': {'total': 2.0}}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda _: record)
+    req = func.HttpRequest(method='GET', url='https://example.invalid/api/reviews/case',
+                           route_params={'id': 'case'}, body=b'')
+    body = json.loads(asyncio.run(api.get_review.build().get_user_function()(req)).get_body())
+    # A record read back from Cosmos DB can turn 2.0 into 2; the fingerprint is the same.
+    assert body['content_fingerprint'] == content_fingerprint({'total': 2})
+
+
+def test_plain_approval_is_stamped_with_the_content_it_was_accepted_for(api, monkeypatch):
+    from pipelineUtils.field_diff import content_fingerprint
+    record = {'id': 'case', 'status': 'awaiting_review', 'revision': 2, 'history': [], 'approvals': [],
+              'proposed_output': {'total': 2}}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda _: record)
+    endpoint = api.command.build().get_user_function().__wrapped__
+    client = Client(record)
+    asyncio.run(endpoint(request(), client))
+    assert client.events[-1][1]['based_on'] == content_fingerprint({'total': 2})
+    # The fingerprint a client read the case with is kept as sent.
+    record.update(status='awaiting_review')
+    shown = content_fingerprint(None)
+    asyncio.run(endpoint(request(body={'decision': 'approve', 'actor': 'two', 'based_on': shown}), client))
+    assert client.events[-1][1]['based_on'] == shown
+    # A correction proposes content and is not stamped.
+    record.update(status='awaiting_review')
+    asyncio.run(endpoint(request(body={'decision': 'approve', 'actor': 'three', 'corrected_output': {'total': 3}}), client))
+    assert 'based_on' not in client.events[-1][1]
+    bad = asyncio.run(endpoint(request(body={'decision': 'approve', 'actor': 'four', 'based_on': 'not-hex'}), client))
+    assert bad.status_code == 400
+
+
+def test_approval_for_changed_content_is_confirmed_as_not_applied(api, monkeypatch):
+    record = {'id': 'case', 'status': 'awaiting_review', 'revision': 2, 'history': [], 'approvals': []}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda _: record)
+
+    class Changed(Client):
+        async def raise_event(self, identifier, name, payload):
+            self.events.append((name, payload))
+            record['history'].append({'event': 'decision_not_applied', 'command_id': payload['command_id'],
+                                      'not_applied': 'content_changed'})
+    body = {'decision': 'approve', 'actor': 'two', 'based_on': '0123456789abcdef'}
+    result = asyncio.run(api.command.build().get_user_function().__wrapped__(request(body=body), Changed(record)))
+    receipt = json.loads(result.get_body())
+    assert result.status_code == 202 and receipt['confirmation'] == 'recorded'
+    assert receipt['applied'] is False and receipt['not_applied'] == 'content_changed'

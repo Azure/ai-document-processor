@@ -2,6 +2,7 @@
 from collections import defaultdict
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+import hashlib
 import json
 import re
 import unicodedata
@@ -10,6 +11,28 @@ from dateutil.parser import parse as parse_date
 
 
 MISSING = object()
+
+
+def _canonical(value):
+    if isinstance(value, dict):
+        return {str(key): _canonical(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_canonical(item) for item in value]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        # Cosmos DB keeps numbers as doubles; 1 and 1.0 must give one fingerprint.
+        return float(value)
+    return value
+
+
+def content_fingerprint(proposed_output):
+    """Short ID of the content a review case offers for approval.
+
+    The argument is the record's proposed_output: None while the case offers the
+    model output, which never changes for a case, else the correction on offer.
+    The review API and the gate both compute it from that field.
+    """
+    canonical = json.dumps(_canonical(proposed_output), sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
 
 def field_rule(path, config):

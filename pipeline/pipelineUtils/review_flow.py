@@ -5,7 +5,7 @@ import hashlib
 import json
 import re
 from azure.durable_functions import RetryOptions
-from pipelineUtils.field_diff import corrections
+from pipelineUtils.field_diff import content_fingerprint, corrections
 
 TERMINAL = {'completed', 'rejected', 'cancelled', 'expired'}
 # Every review command the API can raise. Order only fixes iteration order.
@@ -373,10 +373,15 @@ def review_gate(context, ctl, output, reasons):
             yield from finish_case(context, ctl, 'rejected', command)
             return {'status': 'rejected'}
         already = {entry['actor'] for entry in ctl['record']['approvals']}
-        if choice != 'approve' or actor in already:
+        # A plain approval counts only for the content its sender was shown (based_on,
+        # stamped by the review API); a correction approved meanwhile makes it stale.
+        stale = (choice == 'approve' and 'corrected_output' not in command and command.get('based_on') is not None
+                 and command['based_on'] != content_fingerprint(ctl['record'].get('proposed_output')))
+        if choice != 'approve' or actor in already or stale:
             # The API normally refuses these; concurrent requests can still deliver one.
-            yield from save(context, ctl, 'awaiting_review', 'decision_not_applied',
-                            {**command, 'not_applied': 'already_approved_by_actor' if choice == 'approve' else 'unknown_decision'})
+            reason = ('unknown_decision' if choice != 'approve' else
+                      'already_approved_by_actor' if actor in already else 'content_changed')
+            yield from save(context, ctl, 'awaiting_review', 'decision_not_applied', {**command, 'not_applied': reason})
             continue
         candidate = command.get('corrected_output', proposed)
         if not isinstance(candidate, (dict, list)):

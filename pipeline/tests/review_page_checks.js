@@ -100,6 +100,23 @@ async function main() {
     assert.equal(approval.url, '/api/reviews/D/decision');
     assert.equal(posted.get('D').corrected_output, undefined, 'plain approve releases exactly what was shown');
 
+    records.E = {id: 'E', document_name: 'E.pdf', status: 'awaiting_review', model_output: {total: 1},
+        content_fingerprint: '0123456789abcdef', history: [], approvals: [], approvals_required: 2};
+    await run("act(()=>show('E'))");
+    handler = (url, options) => {
+        if (options.method !== 'POST') return normal(url);
+        // Another approver's correction was applied first.
+        Object.assign(records.E, {proposed_output: {total: 3}, proposed_by: 'two', content_fingerprint: 'fedcba9876543210'});
+        return {accepted: true, confirmation: 'recorded', command_id: 'E-command', applied: false, not_applied: 'content_changed'};
+    };
+    await buttons[0].onclick();
+    assert.equal(posted.get('E').based_on, '0123456789abcdef', 'plain approve names the content it was shown');
+    assert.match(element('message').textContent, /content changed/);
+    assert.deepEqual(JSON.parse(element('output').value), {total: 3}, 'the case reloads with the current content');
+    handler = normal;
+    await buttons[0].onclick();
+    assert.equal(posted.get('E').based_on, 'fedcba9876543210');
+
     records.C = {id: 'C', document_name: 'C.pdf', status: 'needs_attention', model_output: null, history: [], approvals: []};
     await run("act(()=>show('C'))");
     assert.equal(element('title').textContent, 'C.pdf — needs_attention', 'a case without model output still loads');

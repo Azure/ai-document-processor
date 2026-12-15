@@ -422,3 +422,21 @@ def test_commands_do_not_postpone_the_reminder_or_the_deadline():
     assert len(world.events('reminder')) == 1
     closed = datetime.fromisoformat(world.record['updated'])
     assert timedelta(hours=30) <= closed - opened < timedelta(hours=30, seconds=10)
+
+
+def test_correction_race_releases_only_content_two_people_approved():
+    from pipelineUtils.field_diff import content_fingerprint
+    replay, world = start({'approvals_required': 2})
+    settle(replay)
+    # A correction and a plain approval of the model output arrive together.
+    deliver(replay, approve('one', 'a', corrected_output={'total': 1300}),
+            approve('two', 'b', based_on=content_fingerprint(None)))
+    check_bounded(replay)
+    assert [(e['command_id'], e['not_applied']) for e in world.events('decision_not_applied')] == [('b', 'content_changed')]
+    assert world.record['status'] == 'awaiting_review'
+    assert [a['actor'] for a in world.record['approvals']] == ['one']
+    deliver(replay, approve('two', 'c', based_on=content_fingerprint(world.record['proposed_output'])))
+    check_bounded(replay)
+    assert replay.output == 'completed'
+    assert released(replay) == [{'output': {'total': 1300}}]
+    assert [a['actor'] for a in world.record['approvals']] == ['one', 'two']

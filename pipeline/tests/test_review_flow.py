@@ -450,3 +450,45 @@ def test_failure_summary_from_the_failure_event_the_host_records():
     assert text == ("Activity function 'runDocIntel' failed: HttpResponseError: (InvalidRequest) Invalid request."
                     " Inner error: (InvalidContent) The file is corrupted or format is unsupported."
                     " Refer to documentation for the list of supported formats.")
+
+
+def test_plain_approval_for_content_since_corrected_is_not_counted():
+    from pipelineUtils.field_diff import content_fingerprint
+    context = Context()
+    original, corrected = content_fingerprint(None), content_fingerprint({'total': 1300})
+    result = drive(context, [
+        decision('one', corrected_output={'total': 1300}),
+        # Sent while the model output was on offer; the correction was applied first.
+        decision('two', based_on=original),
+        {'event': 'ReviewDecision', 'body': {'actor': 'two', 'decision': 'approve', 'command_id': 'two-again',
+                                             'based_on': corrected}},
+    ], rules={'timeout_hours': 1, 'approvals_required': 2})
+    assert result == 'completed'
+    history = context.records[-1]['history']
+    assert [(e['event'], e.get('not_applied')) for e in history if e.get('actor') == 'two'] == [
+        ('decision_not_applied', 'content_changed'), ('approved', None)]
+    assert [a['actor'] for a in context.records[-1]['approvals']] == ['one', 'two']
+    assert [t.payload for t in business(context) if t.name == 'publish'] == [{'value': {'total': 1300}}]
+
+
+def test_plain_approval_for_the_content_on_offer_counts():
+    from pipelineUtils.field_diff import content_fingerprint
+    context = Context()
+    assert drive(context, [decision('one', based_on=content_fingerprint(None)),
+                           decision('two', based_on=content_fingerprint(None))],
+                 rules={'timeout_hours': 1, 'approvals_required': 2}) == 'completed'
+    assert [a['actor'] for a in context.records[-1]['approvals']] == ['one', 'two']
+
+
+def test_approval_without_based_on_keeps_counting_as_before():
+    context = Context()
+    assert drive(context, [decision('one', corrected_output={'total': 1300}), decision('two')],
+                 rules={'timeout_hours': 1, 'approvals_required': 2}) == 'completed'
+    assert [a['actor'] for a in context.records[-1]['approvals']] == ['one', 'two']
+
+
+def test_content_fingerprint_ignores_key_order_and_integral_floats():
+    from pipelineUtils.field_diff import content_fingerprint
+    assert content_fingerprint({'a': 1, 'b': [2.0, True]}) == content_fingerprint({'b': [2, True], 'a': 1.0})
+    assert content_fingerprint({'a': True}) != content_fingerprint({'a': 1})
+    assert content_fingerprint(None) != content_fingerprint({})

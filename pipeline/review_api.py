@@ -12,6 +12,7 @@ from azure.core import MatchConditions
 from azure.core.exceptions import ResourceModifiedError, ResourceNotFoundError
 from pipelineUtils import review_store
 from pipelineUtils.blob_functions import blob_service_client
+from pipelineUtils.field_diff import content_fingerprint
 from pipelineUtils.review_auth import authorize, authorize_rules, AuthorizationError, mode
 from configuration import Configuration
 
@@ -69,6 +70,8 @@ async def get_review(req: func.HttpRequest):
     if not record:
         return response({'error': 'Review not found'}, 404)
     result = review_store.public_record(record)
+    # Send it back as based_on with a plain approval of the content shown here.
+    result['content_fingerprint'] = content_fingerprint(record.get('proposed_output'))
     result['model_output'] = None
     if record.get('silver_path'):
         blob = blob_service_client.get_blob_client(record.get('silver_container', 'silver'), record['silver_path'])
@@ -129,6 +132,10 @@ def command_body(req, action, identifier, identity=None):
             if not isinstance(body['corrected_output'], (dict, list)):
                 raise ValueError('corrected_output must be a JSON object or list')
             result['corrected_output'] = body['corrected_output']
+        if 'based_on' in body:
+            if not isinstance(body['based_on'], str) or not re.fullmatch(r'[0-9a-f]{16}', body['based_on']):
+                raise ValueError('based_on must be the content_fingerprint the case was read with')
+            result['based_on'] = body['based_on']
     elif action == 'cancel':
         result['reason'] = str(body.get('reason', 'operator_cancelled'))[:1000]
     canonical = json.dumps([identifier, action, result], sort_keys=True, separators=(',', ':'), allow_nan=False)
@@ -201,6 +208,10 @@ async def command(req: func.HttpRequest, client):
             return response({'status': record['status'], 'error': 'This identity has already approved this case'}, 409)
         if any(x.get('reason') == 'invalid_json' for x in record.get('reasons', [])) and payload['decision'] == 'approve' and 'corrected_output' not in payload:
             return response({'error': 'Valid corrected_output is required for invalid model JSON'}, 400)
+        if 'corrected_output' not in payload and 'based_on' not in payload:
+            # Without the caller's own fingerprint, the content on offer now stands for
+            # what it was shown; the workflow does not count the approval for other content.
+            payload['based_on'] = content_fingerprint(record.get('proposed_output'))
     elif action == 'retry':
         if record and record['status'] in ENDED:
             return ended(record)
