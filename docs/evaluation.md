@@ -250,6 +250,19 @@ git stamps `unknown`; the hook warns but still creates the subscription.
 An existing subscription does not skip the evaluation. Set
 `BRONZE_EVENT_SUBSCRIPTION_NAME` to the existing name when adopting a deployment;
 the hook refuses to add a competing subscription to a topic that already has one.
+With polling ingestion (`LogsAndContainerScan` on Dedicated or `PrivateTimerScan`
+on Flex Consumption) there is no subscription to create or verify. The hook then
+checks the live settings instead: it reads `BLOB_TRIGGER_SOURCE`,
+`FUNCTION_APP_HOST_PLAN` and `AZURE_NETWORK_ISOLATION` from the app and refuses a
+combination outside the [supported table](privateNetworking.md), requires Always
+On for a Dedicated plan, and refuses to continue if the bronze system topic has a
+subscription that delivers to this pipeline (polling must be the only listener).
+It stamps `BUILD_COMMIT` as above and goes on to the evaluation. The evaluation
+uploads to `bronze` and waits for the polling trigger to start each case, so
+allow for discovery latency: about a minute for the Flex timer, and up to ten
+minutes for Dedicated polling. The hook gives the evaluation at most 15 minutes
+(`--timeout-seconds`), or less when the hook's overall limit,
+`DEPLOY_HOOK_TIMEOUT_SECONDS`, has less time remaining.
 The default check is off. The hook writes its report to
 `eval-reports/post-deploy.json`, replacing the previous deployment's report; copy
 it elsewhere to keep it. Exit 1 means the completed score failed; exit 2 means a
