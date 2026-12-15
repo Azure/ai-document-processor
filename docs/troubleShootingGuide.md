@@ -52,7 +52,8 @@ development requirements into that interpreter; see
 ### Provisioning refuses the ingestion settings
 
 The preprovision and predeploy hooks, and the app at start-up, check
-`FUNCTION_APP_HOST_PLAN`, `AZURE_NETWORK_ISOLATION` and `BLOB_TRIGGER_SOURCE`:
+`FUNCTION_APP_HOST_PLAN`, `AZURE_NETWORK_ISOLATION` and `BLOB_TRIGGER_SOURCE` (the
+preprovision hook also checks `FUNCTION_APP_SKU`):
 
 | Message | Fix |
 | --- | --- |
@@ -60,6 +61,7 @@ The preprovision and predeploy hooks, and the app at start-up, check
 | FlexConsumption does not support polling blob triggers | Use `PrivateTimerScan` with Flex Consumption |
 | PrivateTimerScan requires private FlexConsumption hosting | Use it only with `FlexConsumption` and `AZURE_NETWORK_ISOLATION=true` |
 | BLOB_TRIGGER_SOURCE must be EventGrid, LogsAndContainerScan or PrivateTimerScan | Correct the spelling |
+| FUNCTION_APP_SKU FC1 is the Flex Consumption plan | With `Dedicated`, set `FUNCTION_APP_SKU` to a Dedicated size such as `S2`, or clear it. `FC1` is only for `FlexConsumption`, which uses it whatever the setting |
 
 ### "Dedicated hosting requires live Always On=true"
 

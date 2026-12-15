@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "10342894625876101758"
+      "templateHash": "8441674375112370241"
     }
   },
   "definitions": {
@@ -469,7 +469,7 @@
         "FC1"
       ],
       "metadata": {
-        "description": "Dedicated App Service plan size. Empty selects S2. Flex Consumption always uses FC1."
+        "description": "Dedicated App Service plan size. Empty selects S2. Flex Consumption always uses FC1 and ignores this value. FC1 is not a Dedicated size: do not set it with Dedicated hosting (the azd preprovision hook refuses that combination)."
       }
     },
     "azureDbAccountPe": {

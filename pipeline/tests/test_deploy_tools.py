@@ -475,6 +475,7 @@ def test_missing_webhook_destination_cannot_be_assumed_unrelated():
 
 @pytest.mark.parametrize('settings', [
     {'BLOB_TRIGGER_SOURCE': 'typo'},
+    {'FUNCTION_APP_HOST_PLAN': 'Dedicated', 'FUNCTION_APP_SKU': 'FC1'},
     {'BLOB_TRIGGER_SOURCE': 'LogsAndContainerScan', 'FUNCTION_APP_HOST_PLAN': 'FlexConsumption'},
     {'AZURE_NETWORK_ISOLATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'FlexConsumption'},
     {'AZURE_NETWORK_ISOLATION': 'true', 'FUNCTION_APP_HOST_PLAN': 'Dedicated'},
@@ -605,3 +606,10 @@ def test_configure_pipeline_keeps_an_existing_openai_api_version(monkeypatch, ex
         '--tenant', 'synthetic-tenant', '--resource-group', 'group', '--app', 'app', '--build-commit', 'abc'])
     configurePipeline.main()
     assert deployed[0].get('openaiApiVersion', {}).get('value') == expected
+
+
+def test_fc1_is_accepted_only_for_flex_consumption():
+    assert blob_trigger_source({'FUNCTION_APP_HOST_PLAN': 'FlexConsumption', 'FUNCTION_APP_SKU': 'FC1'}) == 'EventGrid'
+    assert blob_trigger_source({'FUNCTION_APP_HOST_PLAN': 'Dedicated', 'FUNCTION_APP_SKU': 'S2'}) == 'EventGrid'
+    with pytest.raises(ValueError, match='FUNCTION_APP_SKU FC1 is the Flex Consumption plan'):
+        blob_trigger_source({'FUNCTION_APP_HOST_PLAN': 'Dedicated', 'FUNCTION_APP_SKU': 'fc1'})

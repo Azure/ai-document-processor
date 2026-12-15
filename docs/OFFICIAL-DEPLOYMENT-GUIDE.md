@@ -141,7 +141,7 @@ azd env set FUNCTION_APP_SKU P1v2
 azd provision
 ```
 
-Leaving `FUNCTION_APP_SKU` unset or empty deploys `S2`. Flex Consumption ignores it.
+Leaving `FUNCTION_APP_SKU` unset or empty deploys `S2`. Flex Consumption ignores it. The template also accepts `FC1`, the Flex Consumption plan, but not with Dedicated hosting: the preprovision hook refuses `FC1` with `Dedicated`, and in the ARM-first flow you must not combine them.
 
 Dedicated templates enable Always On. The predeploy, postprovision and postdeploy
 checks read the actual hosting plan and require the live setting to be `true`

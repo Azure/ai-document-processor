@@ -200,7 +200,7 @@ param allowStorageKeyAccess bool = false
 @description('Keep Cosmos DB analytical storage for an account created with it. New accounts cannot enable it at creation.')
 param cosmosAnalyticalStorage bool = false
 
-@description('Dedicated App Service plan size. Empty selects S2. Flex Consumption always uses FC1.')
+@description('Dedicated App Service plan size. Empty selects S2. Flex Consumption always uses FC1 and ignores this value. FC1 is not a Dedicated size: do not set it with Dedicated hosting (the azd preprovision hook refuses that combination).')
 @allowed(['', 'B1', 'B2', 'S1', 'S2', 'S3', 'P1v2', 'P2v2', 'P3v2', 'FC1'])
 param functionAppSKU string = ''
 var functionAppPlanSku = (functionAppHostPlan == 'FlexConsumption') ? 'FC1' : (empty(functionAppSKU) ? 'S2' : functionAppSKU)

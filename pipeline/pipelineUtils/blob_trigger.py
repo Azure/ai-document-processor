@@ -9,6 +9,8 @@ def blob_trigger_source(settings):
         if (plan != 'Dedicated' or not settings.get('HOSTING_PLAN_NAME_OVERRIDE')
                 or not settings.get('PROCESSING_FUNCTION_APP_NAME_OVERRIDE')):
             raise ValueError('PRESERVE_FLEX_INTEGRATION requires Dedicated and separate app/plan name overrides')
+    if plan == 'Dedicated' and str(settings.get('FUNCTION_APP_SKU', '')).strip().upper() == 'FC1':
+        raise ValueError('FUNCTION_APP_SKU FC1 is the Flex Consumption plan; choose a Dedicated SKU such as S2, or leave it empty')
     if source not in ('EventGrid', 'LogsAndContainerScan', 'PrivateTimerScan'):
         raise ValueError('BLOB_TRIGGER_SOURCE must be EventGrid, LogsAndContainerScan or PrivateTimerScan')
     if source == 'LogsAndContainerScan' and plan == 'FlexConsumption':
