@@ -34,6 +34,9 @@ The AI Document Processor (ADP) is an Azure-based accelerator that automates doc
 3. Processes content with Azure OpenAI (via AI Foundry)
 4. Writes structured output (JSON) to blob storage
 
+Audio transcription does not currently work in the deployed configuration; see
+[audio processing](#audio-processing).
+
 ### Business Value
 
 - **Developer Foundation** - Scaffolding for custom document processing workflows
@@ -467,7 +470,16 @@ When enabled, PDFs are converted to images page-by-page and sent to the vision-c
 
 ### Audio Processing
 
-Audio files are automatically detected and processed via Azure AI Services Speech-to-Text:
+**Known limitation:** audio transcription does not currently work in the deployed
+configuration. The AI Services account is deployed with outbound network access
+restricted (the default of the Azure Verified Module the template uses) and no
+allowed destinations, so the Speech service cannot fetch the audio file from
+storage. The step fails with
+`Speech submission failed: HTTP 403 Forbidden: No permission to access this outbound connection.`
+and the document ends as a failed step. This predates the human review changes.
+See [troubleshooting](troubleShootingGuide.md#audio-files-fail-with-no-permission-to-access-this-outbound-connection).
+
+Audio files are automatically detected and routed to Azure AI Services Speech-to-Text:
 
 ```python
 # Automatic based on file extension

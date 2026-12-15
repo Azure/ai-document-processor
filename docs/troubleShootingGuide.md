@@ -136,6 +136,19 @@ If documents are not processed and the warnings repeat, check that the app's
 managed identity has Storage Queue Data Contributor on the Functions host storage
 account and that the account is reachable.
 
+### Audio files fail with "No permission to access this outbound connection"
+
+The speech step fails with
+`Speech submission failed: HTTP 403 Forbidden: No permission to access this outbound connection.`
+This is a known limitation: audio transcription does not work in the deployed
+configuration, and it predates the human review changes. The template deploys the
+AI Services account with `restrictOutboundNetworkAccess` set to `true` (the Azure
+Verified Module default) and no `allowedFqdnList`, so the Speech batch service may
+not fetch the audio from storage. The audio URL also carries no SAS token, and the
+AI Services identity has no read role on the data storage account. With review on,
+the case moves to `needs_attention` at `speechToText`; cancel it. With review off,
+the orchestration fails after five attempts.
+
 ### A document did not produce output
 
 See [find stuck or failed documents](operations.md#find-stuck-or-failed-documents).

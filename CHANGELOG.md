@@ -2,6 +2,15 @@
 
 ## Unreleased pipeline fixes
 
+### Known limitations
+
+- Audio transcription does not work in the deployed configuration. An audio file
+  fails at the speech step with
+  `Speech submission failed: HTTP 403 Forbidden: No permission to access this outbound connection.`
+  The AI Services account restricts outbound network access, so the Speech service
+  cannot read the audio from storage. This predates these changes; see
+  [troubleshooting](docs/troubleShootingGuide.md#audio-files-fail-with-no-permission-to-access-this-outbound-connection).
+
 ### Upgrade notes
 
 Before upgrading, stop new uploads, let running orchestrations finish and drain
