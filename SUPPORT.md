@@ -1,25 +1,24 @@
-# TODO: The maintainer of this repo has not yet edited this file
-
-**REPO OWNER**: Do you want Customer Service & Support (CSS) support for this product/project?
-
-- **No CSS support:** Fill out this template with information about how to file issues and get help.
-- **Yes CSS support:** Fill out an intake form at [aka.ms/onboardsupport](https://aka.ms/onboardsupport). CSS will work with/help you to determine next steps.
-- **Not sure?** Fill out an intake as though the answer were "Yes". CSS will help you decide.
-
-*Then remove this first heading from this SUPPORT.MD file before publishing your repo.*
-
 # Support
 
-## How to file issues and get help  
+For help with AI Document Processor, start with the repository documentation:
 
-This project uses GitHub Issues to track bugs and feature requests. Please search the existing 
-issues before filing new issues to avoid duplicates.  For new issues, file your bug or 
-feature request as a new Issue.
+- [README.md](README.md) for the quick start and architecture overview
+- [docs/OFFICIAL-DEPLOYMENT-GUIDE.md](docs/OFFICIAL-DEPLOYMENT-GUIDE.md) for deployment options and troubleshooting
+- [docs/troubleShootingGuide.md](docs/troubleShootingGuide.md) for additional diagnostics
+- [docs/operations.md](docs/operations.md) for health checks, stuck documents and key rotation
 
-For help and questions about using this project, please **REPO MAINTAINER: INSERT INSTRUCTIONS HERE 
-FOR HOW TO ENGAGE REPO OWNERS OR COMMUNITY FOR HELP. COULD BE A STACK OVERFLOW TAG OR OTHER
-CHANNEL. WHERE WILL YOU HELP PEOPLE?**.
+If you need help from the maintainers, open a GitHub issue and include:
 
-## Microsoft Support Policy  
+- the deployment option you are using (`Dedicated` or `FlexConsumption`)
+- whether network isolation is enabled, and the `BLOB_TRIGGER_SOURCE` value
+- whether human review is on, and in which mode (key or Entra)
+- the deployed commit and versions from `GET /api/health` (see
+  [operations](docs/operations.md#check-health-and-the-deployed-commit)), or the
+  `BUILD_COMMIT` app setting
+- the Azure region and any quota-related errors
+- the failing command or hook (`azd provision`, `azd deploy`, `preprovision`, `postprovision`, `predeploy`, `postdeploy`, or local startup)
+- relevant logs with secrets, keys, connection strings, and tenant-specific data removed
 
-Support for this **PROJECT or PRODUCT** is limited to the resources listed above.
+Support is limited to the documentation and GitHub Issues for this project.
+
+For security vulnerabilities, do not open a public issue. Follow [SECURITY.md](SECURITY.md).

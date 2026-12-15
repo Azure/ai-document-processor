@@ -1,0 +1,9 @@
+{
+  "invoice_number": "INV-00004",
+  "vendor": "Fabrikam",
+  "invoice_date": "2026-11-05",
+  "purchase_order": "PO-00004",
+  "total": 422.5,
+  "currency": "USD",
+  "marker": "ZEBRA-invoice-00004"
+}

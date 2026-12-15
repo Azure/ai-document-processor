@@ -5,16 +5,12 @@ import json
 
 from azure.identity import DefaultAzureCredential
 from azure.storage.blob import BlobServiceClient
+from azure.core import MatchConditions
 
 from configuration import Configuration
 config = Configuration()
 
 BLOB_ENDPOINT=config.get_value("DATA_STORAGE_ENDPOINT")
-
-# if os.environ.get("AZURE_FUNCTIONS_ENVIRONMENT") == "Development":
-#     BLOB_ENDPOINT = os.getenv("AzureWebJobsStorage")
-
-token = config.credential.get_token("https://storage.azure.com/.default")
 
 blob_service_client = BlobServiceClient(account_url=BLOB_ENDPOINT, credential=config.credential)
 
@@ -37,11 +33,12 @@ def write_to_blob(container_name, blob_path, data):
     blob_client.upload_blob(data, overwrite=True)
     return True
 
-def get_blob_content(container_name, blob_path):
+def get_blob_content(container_name, blob_path, etag=None):
 
     blob_client = blob_service_client.get_blob_client(container=container_name, blob=blob_path)
     # Download the blob content
-    blob_content = blob_client.download_blob().readall()
+    conditions = {'etag': etag, 'match_condition': MatchConditions.IfNotModified} if etag else {}
+    blob_content = blob_client.download_blob(**conditions).readall()
     return blob_content
 
 def list_blobs(container_name):

@@ -1,0 +1,9 @@
+{
+  "invoice_number": "FL-26-00871",
+  "vendor": "Fabrikam Logistik GmbH",
+  "invoice_date": "2026-09-18",
+  "purchase_order": "4711-0023",
+  "total": 11870.25,
+  "currency": "EUR",
+  "marker": "ZEBRA-CH-00005"
+}

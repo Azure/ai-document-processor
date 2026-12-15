@@ -2,6 +2,7 @@ import os
 import json
 from pipelineUtils.blob_functions import get_blob_content
 import yaml
+from azure.core.exceptions import ResourceNotFoundError
 import logging
 
 from configuration import Configuration
@@ -27,21 +28,28 @@ def load_prompts_from_blob(prompt_file):
         prompts_json = json.dumps(prompts, indent=4)
         prompts = json.loads(prompts_json) 
         return prompts
+    except ResourceNotFoundError:
+        raise
     except Exception as e:
         raise RuntimeError(f"Failed to load prompts from blob storage: {e}")
     
 
-def load_prompts():
+def load_prompts(prompt_file=None, fallback=False):
     """Fetch prompts JSON from blob storage and return as a dictionary."""
-    prompt_file = config.get_value("PROMPT_FILE")
+    prompt_file = prompt_file or config.get_value("PROMPT_FILE")
     
     if not prompt_file:
         raise ValueError("Environment variable PROMPT_FILE is not set.")
     
-    if prompt_file=="COSMOS":
-        prompts = load_prompts_from_cosmos()
+    if prompt_file.upper()=="COSMOS":
+        raise ValueError("PROMPT_FILE=COSMOS is unsupported; use a YAML blob path in the prompts container")
     else:
-        prompts = load_prompts_from_blob(prompt_file)
+        try:
+            prompts = load_prompts_from_blob(prompt_file)
+        except ResourceNotFoundError:
+            if not fallback:
+                raise
+            return load_prompts()
 
     # Validate required fields
     required_keys = ["system_prompt", "user_prompt"]

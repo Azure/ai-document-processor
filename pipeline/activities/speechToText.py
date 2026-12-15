@@ -3,6 +3,7 @@ import azure.durable_functions as df
 import requests
 import time
 import logging
+from pipelineUtils.content_logging import content_logging_enabled
 
 from configuration import Configuration
 
@@ -10,11 +11,25 @@ name = "speechToText"
 bp = df.Blueprint()
 
 
+def service_json(response, step):
+    """Return the Speech response body, or log and raise the service's error without document content."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    if response.status_code >= 400:
+        error = body.get('error', body) if isinstance(body, dict) else {}
+        detail = f"HTTP {response.status_code} {error.get('code', '')}: {str(error.get('message', ''))[:300]}"
+        logging.error('Speech %s failed: %s', step, detail)
+        raise RuntimeError(f'Speech {step} failed: {detail}')
+    return body
+
+
 def wait_for_transcription(transcription_url, headers, check_interval=10):
     """Poll the transcription status until it's complete"""
     while True:
         status_response = requests.get(transcription_url, headers=headers)
-        status = status_response.json()
+        status = service_json(status_response, 'status check')
         
         current_status = status['status']
         print(f"Status: {current_status}")
@@ -23,9 +38,10 @@ def wait_for_transcription(transcription_url, headers, check_interval=10):
             print("Transcription completed successfully!")
             return status
         elif current_status == 'Failed':
-            print("Transcription failed!")
-            print(f"Error: {status.get('properties', {}).get('error', 'Unknown error')}")
-            return status
+            error = status.get('properties', {}).get('error') or {}
+            detail = f"{error.get('code', 'Unknown')}: {str(error.get('message', ''))[:300]}"
+            logging.error('Speech transcription failed: %s', detail)
+            raise RuntimeError('Speech transcription failed: ' + detail)
         else:
             print(f"Waiting {check_interval} seconds before checking again...")
             time.sleep(check_interval)
@@ -45,7 +61,8 @@ def run(blob_input: dict):
         credential = config.credential
         token = credential.get_token("https://cognitiveservices.azure.com/.default").token
         
-        endpoint = config.get_value("AI_SERVICES_ENDPOINT")
+        # The configured endpoint ends with '/'; avoid a '//' path.
+        endpoint = config.get_value("AI_SERVICES_ENDPOINT").rstrip('/')
         api_version = "2025-10-15"
         url = f"{endpoint}/speechtotext/transcriptions:submit?api-version={api_version}"
 
@@ -67,9 +84,10 @@ def run(blob_input: dict):
             }
         }
 
-        logging.info(f"Submitting transcription request for blob: {blob_name} in container: {container} with payload: {payload}")
+        if content_logging_enabled():
+            logging.info(f"Submitting transcription request for blob: {blob_name} in container: {container} with payload: {payload}")
         response = requests.post(url, json=payload, headers=headers)
-        transcription_url = response.json()['self']
+        transcription_url = service_json(response, 'submission')['self']
 
         # Wait for completion
         final_status = wait_for_transcription(transcription_url, headers)
@@ -77,7 +95,8 @@ def run(blob_input: dict):
         files_url = final_status['links']['files']
 
         files_response = requests.get(files_url, headers=headers)
-        content_url = files_response.json()['values'][0]['links']['contentUrl']
+        files = service_json(files_response, 'result listing')['values']
+        content_url = next(item['links']['contentUrl'] for item in files if item.get('kind') == 'Transcription')
         content_response = requests.get(content_url).json()
         # content_response.json()
         full_text = content_response['combinedRecognizedPhrases'][0]['display']

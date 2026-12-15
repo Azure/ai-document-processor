@@ -1,0 +1,9 @@
+{
+  "invoice_number": "HC-00028",
+  "vendor": "Fabrikam",
+  "invoice_date": "2026-04-07",
+  "purchase_order": "PO-HC-00028",
+  "total": 2147.35,
+  "currency": "EUR",
+  "marker": "ZEBRA-HARD-00028"
+}

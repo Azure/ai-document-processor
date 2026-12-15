@@ -56,6 +56,9 @@ param partitionKeyPath string = '/id'
 @maxValue(1000000)
 param autoscaleMaxThroughput int = 1000
 
+@description('Keep analytical storage on an account created with it. Azure rejects enabling it at account creation.')
+param analyticalStorage bool = false
+
 @description('Time to Live for data in analytical store. (-1 no expiry)')
 @minValue(-1)
 @maxValue(2147483647)
@@ -108,7 +111,7 @@ resource newAccount 'Microsoft.DocumentDB/databaseAccounts@2024-12-01-preview' =
     databaseAccountOfferType: 'Standard'
     enableAutomaticFailover: systemManagedFailover
     publicNetworkAccess: publicNetworkAccess
-    enableAnalyticalStorage: true
+    ...(analyticalStorage ? { enableAnalyticalStorage: true } : {})
   }
 }
 
@@ -134,7 +137,7 @@ resource conversationsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDataba
         ]
         kind: 'Hash'
       }
-      analyticalStorageTtl: analyticalStoreTTL
+      ...(analyticalStorage ? { analyticalStorageTtl: analyticalStoreTTL } : {})
       indexingPolicy: {
         indexingMode: 'consistent'
         includedPaths: [
@@ -165,7 +168,7 @@ resource modelsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/con
         ]
         kind: 'Hash'
       }
-      analyticalStorageTtl: analyticalStoreTTL
+      ...(analyticalStorage ? { analyticalStorageTtl: analyticalStoreTTL } : {})
       indexingPolicy: {
         indexingMode: 'none'
         automatic: false

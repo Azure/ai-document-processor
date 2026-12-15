@@ -1,0 +1,9 @@
+{
+  "invoice_number": "FF-260917",
+  "vendor": "Fabrikam Fasteners",
+  "invoice_date": "2026-09-17",
+  "purchase_order": "PO-88001",
+  "total": 3664.01,
+  "currency": "USD",
+  "marker": "ZEBRA-CH-00018"
+}

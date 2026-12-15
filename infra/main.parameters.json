@@ -1,91 +1,175 @@
 {
-  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
-  "contentVersion": "1.0.0.0",
-  "parameters": {
-      "environmentName": {
-        "value": "${AZURE_ENV_NAME}"
-      },
-      "location": {
-        "value": "${AZURE_LOCATION}"
-      },
-      "principalId": {
-        "value": "${AZURE_PRINCIPAL_ID}"
-      },
-      "resourceGroup": {
-        "value": "${AZURE_RESOURCE_GROUP}"
-      },
-      "networkIsolation": {
-        "value": "${AZURE_NETWORK_ISOLATION}"
-      },
-      "ai_vision_enabled": {
-        "value": "${AI_VISION_ENABLED}"
-      },
-      "multimodal": {
-        "value": "${AOAI_MULTI_MODAL}"
-      },
-      "deploymentTags":{
-        "value": {}
-      },
-      "deployVM": {
-        "value": "${AZURE_DEPLOY_VM}"
-      },
-      "deployVPN": {
-        "value": "${AZURE_DEPLOY_VPN}"
-      },
-      "vmSize": {
-        "value": "${AZURE_VM_SIZE}"
-      },
-      "aoaiLocation": {
-        "value": "${AOAI_LOCATION}"
-      },
-      "azureReuseConfig":{
-        "value": {
-          "aoaiReuse": "${AOAI_REUSE}",
-          "existingAoaiResourceGroupName": "${AOAI_RESOURCE_GROUP_NAME}",
-          "existingAoaiName": "${AOAI_NAME}",
-          "appInsightsReuse": "${APP_INSIGHTS_REUSE}",
-          "existingAppInsightsResourceGroupName": "${APP_INSIGHTS_RESOURCE_GROUP_NAME}",
-          "existingAppInsightsName": "${APP_INSIGHTS_NAME}",
-          "logAnalyticsWorkspaceReuse": "${LOG_ANALYTICS_WORKSPACE_REUSE}",
-          "existingLogAnalyticsWorkspaceResourceId": "${LOG_ANALYTICS_WORKSPACE_ID}",          
-          "appServicePlanReuse": "${APP_SERVICE_PLAN_REUSE}",
-          "existingAppServicePlanResourceGroupName": "${APP_SERVICE_PLAN_RESOURCE_GROUP_NAME}",
-          "existingAppServicePlanName": "${APP_SERVICE_PLAN_NAME}",
-          "aiSearchReuse": "${AI_SEARCH_REUSE}",
-          "existingAiSearchResourceGroupName": "${AI_SEARCH_RESOURCE_GROUP_NAME}",
-          "existingAiSearchName": "${AI_SEARCH_NAME}",
-          "orchestratorFunctionAppReuse": "${ORCHESTRATOR_FUNCTION_APP_REUSE}",
-          "existingOrchestratorFunctionAppResourceGroupName": "${ORCHESTRATOR_FUNCTION_APP_RESOURCE_GROUP_NAME}",
-          "existingOrchestratorFunctionAppName": "${ORCHESTRATOR_FUNCTION_APP_NAME}",
-          "dataIngestionFunctionAppReuse": "${DATA_INGESTION_FUNCTION_APP_REUSE}",
-          "existingDataIngestionFunctionAppResourceGroupName": "${DATA_INGESTION_FUNCTION_APP_RESOURCE_GROUP_NAME}",
-          "existingDataIngestionFunctionAppName": "${DATA_INGESTION_FUNCTION_APP_NAME}",
-          "appServiceReuse": "${APP_SERVICE_REUSE}",
-          "existingAppServiceName": "${APP_SERVICE_NAME}",
-          "existingAppServiceNameResourceGroupName": "${APP_SERVICE_RESOURCE_GROUP_NAME}",
-          "orchestratorFunctionAppStorageReuse": "${ORCHESTRATOR_FUNCTION_APP_STORAGE_REUSE}",
-          "existingOrchestratorFunctionAppStorageName": "${ORCHESTRATOR_FUNCTION_APP_STORAGE_NAME}",
-          "existingOrchestratorFunctionAppStorageResourceGroupName": "${ORCHESTRATOR_FUNCTION_APP_STORAGE_RESOURCE_GROUP_NAME}",
-          "dataIngestionFunctionAppStorageReuse": "${DATA_INGESTION_FUNCTION_APP_STORAGE_REUSE}",
-          "existingDataIngestionFunctionAppStorageName": "${DATA_INGESTION_FUNCTION_APP_STORAGE_NAME}",
-          "existingDataIngestionFunctionAppStorageResourceGroupName": "${DATA_INGESTION_FUNCTION_APP_STORAGE_RESOURCE_GROUP_NAME}",
-          "aiServicesReuse": "${AI_SERVICES_REUSE}",
-          "existingAiServicesResourceGroupName": "${AI_SERVICES_RESOURCE_GROUP_NAME}",
-          "existingAiServicesName": "${AI_SERVICES_NAME}",
-          "cosmosDbReuse": "${COSMOS_DB_REUSE}",
-          "existingCosmosDbResourceGroupName": "${COSMOS_DB_RESOURCE_GROUP_NAME}",
-          "existingCosmosDbAccountName": "${COSMOS_DB_ACCOUNT_NAME}",
-          "existingCosmosDbDatabaseName": "${COSMOS_DB_DATABASE_NAME}",          
-          "keyVaultReuse": "${KEY_VAULT_REUSE}",
-          "existingKeyVaultResourceGroupName": "${KEY_VAULT_RESOURCE_GROUP_NAME}",
-          "existingKeyVaultName": "${KEY_VAULT_NAME}",
-          "storageReuse": "${STORAGE_REUSE}",
-          "existingStorageResourceGroupName": "${STORAGE_RESOURCE_GROUP_NAME}",
-          "existingStorageName": "${STORAGE_NAME}",
-          "vnetReuse": "${VNET_REUSE}",
-          "existingVnetResourceGroupName": "${VNET_RESOURCE_GROUP_NAME}",
-          "existingVnetName": "${VNET_NAME}"
+    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+        "environmentName": {
+            "value": "${AZURE_ENV_NAME}"
+        },
+        "location": {
+            "value": "${AZURE_LOCATION}"
+        },
+        "principalId": {
+            "value": "${AZURE_PRINCIPAL_ID}"
+        },
+        "principalType": {
+            "value": "${AZURE_PRINCIPAL_TYPE=User}"
+        },
+        "appConfigProvisioningPrincipalId": {
+            "value": "${APP_CONFIG_PROVISIONING_PRINCIPAL_ID=}"
+        },
+        "appConfigProvisioningPrincipalType": {
+            "value": "${APP_CONFIG_PROVISIONING_PRINCIPAL_TYPE=User}"
+        },
+        "networkIsolation": {
+            "value": "${AZURE_NETWORK_ISOLATION}"
+        },
+        "functionAppHostPlan": {
+            "value": "${FUNCTION_APP_HOST_PLAN}"
+        },
+        "functionAppSKU": {
+            "value": "${FUNCTION_APP_SKU=}"
+        },
+        "blobTriggerSource": {
+            "value": "${BLOB_TRIGGER_SOURCE=EventGrid}"
+        },
+        "hostingPlanNameOverride": {
+            "value": "${HOSTING_PLAN_NAME_OVERRIDE=}"
+        },
+        "processingFunctionAppNameOverride": {
+            "value": "${PROCESSING_FUNCTION_APP_NAME_OVERRIDE=}"
+        },
+        "preserveFlexIntegration": {
+            "value": "${PRESERVE_FLEX_INTEGRATION=false}"
+        },
+        "allowStorageKeyAccess": {
+            "value": "${ALLOW_STORAGE_KEY_ACCESS=false}"
+        },
+        "ai_vision_enabled": {
+            "value": "${AI_VISION_ENABLED}"
+        },
+        "deploymentTags": {
+            "value": {}
+        },
+        "deployVM": {
+            "value": "${AZURE_DEPLOY_VM}"
+        },
+        "deployVPN": {
+            "value": "${AZURE_DEPLOY_VPN}"
+        },
+        "vmSize": {
+            "value": "${AZURE_VM_SIZE}"
+        },
+        "vmAntiMalware": {
+            "value": "${AZURE_VM_ANTIMALWARE=true}"
+        },
+        "vmSourceRepository": {
+            "value": "${VM_SOURCE_REPOSITORY=Azure/ai-document-processor}"
+        },
+        "vmSourceCommit": {
+            "value": "${VM_SOURCE_COMMIT=}"
+        },
+        "aoaiLocation": {
+            "value": "${AOAI_LOCATION}"
+        },
+        "openaiDeploymentCapacity": {
+            "value": "${OPENAI_DEPLOYMENT_CAPACITY=100}"
+        },
+        "azureReuseConfig": {
+            "value": {
+                "aoaiReuse": "${AOAI_REUSE}",
+                "existingAoaiResourceGroupName": "${AOAI_RESOURCE_GROUP_NAME}",
+                "existingAoaiName": "${AOAI_NAME}",
+                "appInsightsReuse": "${APP_INSIGHTS_REUSE}",
+                "existingAppInsightsResourceGroupName": "${APP_INSIGHTS_RESOURCE_GROUP_NAME}",
+                "existingAppInsightsName": "${APP_INSIGHTS_NAME}",
+                "logAnalyticsWorkspaceReuse": "${LOG_ANALYTICS_WORKSPACE_REUSE}",
+                "existingLogAnalyticsWorkspaceResourceId": "${LOG_ANALYTICS_WORKSPACE_ID}",
+                "appServicePlanReuse": "${APP_SERVICE_PLAN_REUSE}",
+                "existingAppServicePlanResourceGroupName": "${APP_SERVICE_PLAN_RESOURCE_GROUP_NAME}",
+                "existingAppServicePlanName": "${APP_SERVICE_PLAN_NAME}",
+                "aiSearchReuse": "${AI_SEARCH_REUSE}",
+                "existingAiSearchResourceGroupName": "${AI_SEARCH_RESOURCE_GROUP_NAME}",
+                "existingAiSearchName": "${AI_SEARCH_NAME}",
+                "orchestratorFunctionAppReuse": "${ORCHESTRATOR_FUNCTION_APP_REUSE}",
+                "existingOrchestratorFunctionAppResourceGroupName": "${ORCHESTRATOR_FUNCTION_APP_RESOURCE_GROUP_NAME}",
+                "existingOrchestratorFunctionAppName": "${ORCHESTRATOR_FUNCTION_APP_NAME}",
+                "dataIngestionFunctionAppReuse": "${DATA_INGESTION_FUNCTION_APP_REUSE}",
+                "existingDataIngestionFunctionAppResourceGroupName": "${DATA_INGESTION_FUNCTION_APP_RESOURCE_GROUP_NAME}",
+                "existingDataIngestionFunctionAppName": "${DATA_INGESTION_FUNCTION_APP_NAME}",
+                "appServiceReuse": "${APP_SERVICE_REUSE}",
+                "existingAppServiceName": "${APP_SERVICE_NAME}",
+                "existingAppServiceNameResourceGroupName": "${APP_SERVICE_RESOURCE_GROUP_NAME}",
+                "orchestratorFunctionAppStorageReuse": "${ORCHESTRATOR_FUNCTION_APP_STORAGE_REUSE}",
+                "existingOrchestratorFunctionAppStorageName": "${ORCHESTRATOR_FUNCTION_APP_STORAGE_NAME}",
+                "existingOrchestratorFunctionAppStorageResourceGroupName": "${ORCHESTRATOR_FUNCTION_APP_STORAGE_RESOURCE_GROUP_NAME}",
+                "dataIngestionFunctionAppStorageReuse": "${DATA_INGESTION_FUNCTION_APP_STORAGE_REUSE}",
+                "existingDataIngestionFunctionAppStorageName": "${DATA_INGESTION_FUNCTION_APP_STORAGE_NAME}",
+                "existingDataIngestionFunctionAppStorageResourceGroupName": "${DATA_INGESTION_FUNCTION_APP_STORAGE_RESOURCE_GROUP_NAME}",
+                "aiServicesReuse": "${AI_SERVICES_REUSE}",
+                "existingAiServicesResourceGroupName": "${AI_SERVICES_RESOURCE_GROUP_NAME}",
+                "existingAiServicesName": "${AI_SERVICES_NAME}",
+                "cosmosDbReuse": "${COSMOS_DB_REUSE}",
+                "existingCosmosDbResourceGroupName": "${COSMOS_DB_RESOURCE_GROUP_NAME}",
+                "existingCosmosDbAccountName": "${COSMOS_DB_ACCOUNT_NAME}",
+                "existingCosmosDbDatabaseName": "${COSMOS_DB_DATABASE_NAME}",
+                "keyVaultReuse": "${KEY_VAULT_REUSE}",
+                "existingKeyVaultResourceGroupName": "${KEY_VAULT_RESOURCE_GROUP_NAME}",
+                "existingKeyVaultName": "${KEY_VAULT_NAME}",
+                "storageReuse": "${STORAGE_REUSE}",
+                "existingStorageResourceGroupName": "${STORAGE_RESOURCE_GROUP_NAME}",
+                "existingStorageName": "${STORAGE_NAME}",
+                "vnetReuse": "${VNET_REUSE}",
+                "existingVnetResourceGroupName": "${VNET_RESOURCE_GROUP_NAME}",
+                "existingVnetName": "${VNET_NAME}"
+            }
+        },
+        "multiModal": {
+            "value": "${AOAI_MULTI_MODAL}"
+        },
+        "logContent": {
+            "value": "${LOG_CONTENT=false}"
+        },
+        "outputKeepFolders": {
+            "value": "${OUTPUT_KEEP_FOLDERS=false}"
+        },
+        "reviewAuthClientId": {
+            "value": "${REVIEW_AUTH_CLIENT_ID=}"
+        },
+        "reviewAuthAllowedClientIds": {
+            "value": "${REVIEW_AUTH_ALLOWED_CLIENT_IDS=}"
+        },
+        "reviewAuthSecretUri": {
+            "value": "${REVIEW_AUTH_SECRET_URI=}"
+        },
+        "reviewNotifySecretUri": {
+            "value": "${REVIEW_NOTIFY_SECRET_URI=}"
+        },
+        "reviewPageEnabled": {
+            "value": "${REVIEW_PAGE_ENABLED=false}"
+        },
+        "historyRetentionDays": {
+            "value": "${HISTORY_RETENTION_DAYS=0}"
+        },
+        "reviewRecordRetentionDays": {
+            "value": "${REVIEW_RECORD_RETENTION_DAYS=0}"
+        },
+        "maximumInstanceCount": {
+            "value": "${FUNCTION_MAXIMUM_INSTANCE_COUNT=100}"
+        },
+        "humanReviewEnabled": {
+            "value": "${HUMAN_REVIEW_ENABLED=false}"
+        },
+        "cosmosAnalyticalStorage": {
+            "value": "${COSMOS_ANALYTICAL_STORAGE=false}"
+        },
+        "reviewContainerName": {
+            "value": "${COSMOS_DB_REVIEWS_CONTAINER=reviews}"
+        },
+        "reviewConfigFile": {
+            "value": "${REVIEW_CONFIG_FILE=review.yaml}"
+        },
+        "releaseContainer": {
+            "value": "${RELEASE_CONTAINER=gold}"
         }
-      }	
     }
 }

@@ -1,0 +1,9 @@
+{
+  "invoice_number": "INV-00008",
+  "vendor": "Northwind Traders",
+  "invoice_date": "2026-11-09",
+  "purchase_order": "PO-00008",
+  "total": 719.5,
+  "currency": "USD",
+  "marker": "ZEBRA-invoice-00008"
+}

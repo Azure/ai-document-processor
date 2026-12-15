@@ -1,0 +1,17 @@
+review:
+  mode: rules
+  when_any:
+    - field: total
+      op: '>'
+      value: 1000
+    - field: purchase_order
+      op: missing
+    - field: vendor
+      op: not_in
+      value: [Contoso, Fabrikam]
+  approvals_required: 1
+  timeout_hours: 72
+  remind_every_hours: 24
+  operator_wait_hours: 168
+  on_new_version: supersede
+  sample_percent: 0

@@ -17,6 +17,8 @@ param suffix string
 @description('Name for the Log Analytics Workspace resource associated with the Application Insights instance.')
 param logAnalyticsWorkspaceId string
 
+param metricsPublisherPrincipalId string = ''
+
 var abbrs = loadJsonContent('../../abbreviations.json')
 
 resource existinglogAnalyticsWorkspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
@@ -50,6 +52,16 @@ resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {
     WorkspaceResourceId: appInsightsReuse ? existinglogAnalyticsWorkspace.id : logAnalyticsWorkspace.id
     publicNetworkAccessForIngestion: publicNetworkAccessForIngestion
     publicNetworkAccessForQuery: publicNetworkAccessForQuery
+  }
+}
+
+resource metricsPublisher 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(metricsPublisherPrincipalId)) {
+  name: guid(name, metricsPublisherPrincipalId, 'Monitoring Metrics Publisher')
+  scope: applicationInsights
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '3913510d-42f4-4e42-8a64-420c390055eb')
+    principalId: metricsPublisherPrincipalId
+    principalType: 'ServicePrincipal'
   }
 }
 

@@ -1,3 +1,6 @@
+# Git Bash on Windows rewrites arguments that start with '/', such as /subscriptions/...
+# resource IDs. This variable turns that off and has no effect elsewhere.
+export MSYS_NO_PATHCONV=1
 eval $(azd env get-values)
 
 functionAppId=$(az functionapp identity show --name $PROCESSING_FUNCTION_APP_NAME --resource-group $RESOURCE_GROUP | jq -r '.userAssignedIdentities[] | .principalId')

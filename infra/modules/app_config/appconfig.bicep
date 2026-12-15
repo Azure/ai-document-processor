@@ -27,6 +27,12 @@ param secureAppSettings array
 ])
 param publicNetworkAccess string = 'Enabled'
 
+@description('Identity that seeds a private store from its private network.')
+param provisioningPrincipalId string = ''
+@allowed(['User', 'ServicePrincipal'])
+param provisioningPrincipalType string = 'User'
+param runtimePrincipalId string = ''
+
 @description('App Configuration')
 resource main 'Microsoft.AppConfiguration/configurationStores@2024-05-01' = {
   identity: {
@@ -52,7 +58,7 @@ resource main 'Microsoft.AppConfiguration/configurationStores@2024-05-01' = {
   tags: tags
 }
 
-resource keyValue 'Microsoft.AppConfiguration/configurationStores/keyValues@2024-05-01' = [for (config, i) in appSettings: {
+resource keyValue 'Microsoft.AppConfiguration/configurationStores/keyValues@2024-05-01' = [for (config, i) in appSettings: if (publicNetworkAccess == 'Enabled') {
   parent: main
   name: config.name
   properties: {
@@ -63,7 +69,7 @@ resource keyValue 'Microsoft.AppConfiguration/configurationStores/keyValues@2024
 }
 ]
 
-resource secureKeyValue 'Microsoft.AppConfiguration/configurationStores/keyValues@2024-05-01' = [for (config, i) in secureAppSettings: {
+resource secureKeyValue 'Microsoft.AppConfiguration/configurationStores/keyValues@2024-05-01' = [for (config, i) in secureAppSettings: if (publicNetworkAccess == 'Enabled') {
   parent: main
   name: config.name
   properties: {
@@ -73,6 +79,49 @@ resource secureKeyValue 'Microsoft.AppConfiguration/configurationStores/keyValue
   }
 }
 ]
+
+var roles = loadJsonContent('../../roles.json')
+var ownerRole = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.integration.appConfigurationDataOwner)
+resource seedAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (publicNetworkAccess == 'Disabled' && !empty(provisioningPrincipalId)) {
+  name: guid(main.id, provisioningPrincipalId, ownerRole)
+  scope: main
+  properties: {
+    roleDefinitionId: ownerRole
+    principalId: provisioningPrincipalId
+    principalType: provisioningPrincipalType
+  }
+}
+
+var readerRole = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.integration.appConfigurationDataReader)
+resource runtimeAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (publicNetworkAccess == 'Disabled' && !empty(runtimePrincipalId)) {
+  name: guid(main.id, runtimePrincipalId, readerRole)
+  scope: main
+  properties: {
+    roleDefinitionId: readerRole
+    principalId: runtimePrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// Ordinary settings and Key Vault reference URIs only; never resolved secret values.
+// The private-network provisioner reads this deployment output without logging it.
+var ordinarySeedSettings = [for config in appSettings: {
+  key: config.name
+  value: string(config.value)
+  contentType: ''
+}]
+var referenceSeedSettings = [for config in secureAppSettings: {
+  key: config.name
+  value: config.value
+  contentType: 'application/vnd.microsoft.appconfig.keyvaultref+json;charset=utf-8'
+}]
+output privateSeed object = publicNetworkAccess == 'Disabled' ? {
+  endpoint: main.properties.endpoint
+  resourceId: main.id
+  tenantId: subscription().tenantId
+  provisioningPrincipalId: provisioningPrincipalId
+  settings: concat(ordinarySeedSettings, referenceSeedSettings)
+} : {}
 
 @description('App Configuration resource Id')
 output id string = main.id

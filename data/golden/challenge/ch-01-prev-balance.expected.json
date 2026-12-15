@@ -1,0 +1,9 @@
+{
+  "invoice_number": "CS-118204",
+  "vendor": "Contoso Office Supply",
+  "invoice_date": "2026-05-14",
+  "purchase_order": "PO-55120",
+  "total": 845.13,
+  "currency": "USD",
+  "marker": "ZEBRA-CH-00001"
+}

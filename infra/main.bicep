@@ -27,10 +27,10 @@ var deploymentStorageContainerName = 'app-package'
 @description('Identities to assign roles to.')
 param identities identityInfo[] = union([], [{
   principalId: principalId
-  principalType: 'User'
+  principalType: principalType
 }])
 
-@description('Location for the Static Web App and Azure Function App. Only the following locations are allowed: centralus, eastus2, westeurope, westus2, southeastasia')
+@description('Region for the Function App and the other resources. Set by azd from AZURE_LOCATION. Choose a region that offers the selected hosting plan.')
 param location string
 
 @description('Location for the Azure AI Foundry account. If AOAI_LOCATION env var is set, that value is used. Otherwise defaults to the same region as AZURE_LOCATION. Set via: azd env set AOAI_LOCATION <region>')
@@ -39,6 +39,10 @@ param aoaiLocation string = ''
 // This handles the case where azd passes an empty string when AOAI_LOCATION is not set.
 var _aoaiLocation = !empty(aoaiLocation) ? aoaiLocation : location
 
+@description('Capacity of the existing gpt-5-mini GlobalStandard deployment. Match available regional quota.')
+@minValue(1)
+param openaiDeploymentCapacity int = 100
+
 @description('Network isolation? If yes it will create the private endpoints.')
 @allowed([false, true])
 param networkIsolation bool
@@ -46,7 +50,7 @@ var _networkIsolation = networkIsolation
 
 @minLength(6)
 @maxLength(72)
-@description('Test vm gpt user password. Use strong password with letters and numbers. Needed only when choosing network isolation and create bastion option. If not creating with network isolation you can write anything. Password must be between 6-72 characters long and must satisfy at least 3 of password complexity requirements from the following: 1-Contains an uppercase character, 2-Contains a lowercase character, 3-Contains a numeric digit, 4-Contains a special character, 5- Control characters are not allowed.')
+@description('Initial administrator password for the test VM. The template always requires a value; it is used only when deployVM and networkIsolation are both true. 6-72 characters with at least three of: uppercase, lowercase, digit, symbol. No control characters.')
 @secure()
 param vmUserInitialPassword string
 
@@ -61,22 +65,65 @@ var _deployVM = deployVM
 param deployVPN bool = false
 var _deployVPN = deployVPN
 
-@description('Test vm gpt user name. Needed only when choosing network isolation and create bastion option. If not you can leave it blank.')
+@description('Administrator user name for the test VM. Empty uses adp-user. Used only when a VM is deployed.')
 param vmUserName string = ''
 var _vmUserName = !empty(vmUserName) ? vmUserName : 'adp-user'
 
-
+@description('Send PDF pages and supported images directly to the model instead of using Document Intelligence (AOAI_MULTI_MODAL).')
 @allowed([false, true])
 param multiModal bool = false
-var _multiModal = multiModal
 
+@description('Unsupported. When true, documents not handled by multimodal mode end with an unsupported-configuration status (AI_VISION_ENABLED).')
 @allowed([false, true])
 param ai_vision_enabled bool = false
-var _ai_vision_enabled = ai_vision_enabled
+
+@description('Opt in to logging document content. Keep false for production.')
+param logContent bool = false
+
+@description('Keep source folders and extensions in silver output paths.')
+param outputKeepFolders bool = false
+
+@description('Enable the durable human review gate. Off preserves the original silver-only flow.')
+param humanReviewEnabled bool = false
+@description('Cosmos DB container for review records. Created even when review is off.')
+param reviewContainerName string = 'reviews'
+@description('Review rules file name in the prompts container.')
+param reviewConfigFile string = 'review.yaml'
+@description('Existing blob container that receives released (approved) output.')
+param releaseContainer string = 'gold'
+@description('Application (client) ID of the review app registration. Empty selects key mode; a value selects Entra mode and configures App Service Authentication.')
+param reviewAuthClientId string = ''
+@description('Optional comma-separated application (client) IDs allowed to call the Entra review API.')
+param reviewAuthAllowedClientIds string = ''
+@description('Key Vault secret URI of the review app client secret for browser sign-in. Empty allows bearer-token callers only.')
+param reviewAuthSecretUri string = ''
+@description('Key Vault secret URI holding the HTTPS notification webhook address. Empty disables notifications.')
+param reviewNotifySecretUri string = ''
+@description('Serve the optional review page at /api/review.')
+param reviewPageEnabled bool = false
+@description('Days to keep finished Durable instance history. 0 disables the daily cleanup.')
+@minValue(0)
+param historyRetentionDays int = 0
+@description('Days to keep finished review records. 0 keeps them indefinitely.')
+@minValue(0)
+param reviewRecordRetentionDays int = 0
+@description('Maximum Flex Consumption instance count. Ignored on Dedicated.')
+@minValue(1)
+@maxValue(1000)
+param maximumInstanceCount int = 100
 
 // PricipalId that will have access to KeyVault secrets, this is automatically set by the 'azd' tool to the principal runing azd
 @description('Id of the user or app to assign application roles')
 param principalId string = ''
+
+@description('Type of the deploying principal. Set ServicePrincipal for an application or managed identity.')
+@allowed(['User', 'ServicePrincipal'])
+param principalType string = 'User'
+
+@description('Private App Configuration seed identity. Empty uses the jump VM identity when deployed, otherwise principalId.')
+param appConfigProvisioningPrincipalId string = ''
+@allowed(['User', 'ServicePrincipal'])
+param appConfigProvisioningPrincipalType string = principalType
 
 @description('The name of the Zero Trust VM. If left empty, a random name will be generated.')
 param ztVmName string = ''
@@ -105,12 +152,19 @@ param vmImageVersion string = 'latest'
 @allowed([false, true])
 param vmAntiMalware bool = true
 
+@description('GitHub owner/repository for the test VM bootstrap and checkout. Required with vmSourceCommit when deploying the VM.')
+param vmSourceRepository string = 'Azure/ai-document-processor'
+
+@description('Full 40-character Git commit for the test VM bootstrap and checkout. Set before deploying the VM; branches are not accepted by the installer.')
+@maxLength(40)
+param vmSourceCommit string = ''
+
 // flag that indicates if we're reusing a vnet
-var _vnetReuse = _azureReuseConfig.vnetReuse
+var _vnetReuse = _azureReuseConfig.?vnetReuse
 
 @description('Virtual network name, you can leave as it is to generate a random name.')
 param vnetName string = ''
-var _vnetName = _azureReuseConfig.vnetReuse ? _azureReuseConfig.existingVnetName : !empty(vnetName) ? vnetName : '${abbrs.networking.virtualNetwork}ai-${suffix}'
+var _vnetName = _azureReuseConfig.?vnetReuse ? _azureReuseConfig.?existingVnetName : !empty(vnetName) ? vnetName : '${abbrs.networking.virtualNetwork}ai-${suffix}'
 
 @description('Address space for the virtual network')
 param vnetAddress string = ''
@@ -119,6 +173,10 @@ var _vnetAddress = !empty(vnetAddress) ? vnetAddress : '10.0.0.0/23'
 @description('User PrincipalId - automatically set to signed-in user by azd')
 param userPrincipalId string = principalId
 
+@description('Type of userPrincipalId when it differs from the deploying principal.')
+@allowed(['User', 'ServicePrincipal'])
+param userPrincipalType string = principalType
+
 // Environment name. This is automatically set by the 'azd' tool.
 // param environmentName string = 'dev'
 
@@ -126,18 +184,34 @@ param userPrincipalId string = principalId
 @allowed(['Dedicated', 'FlexConsumption'])
 param functionAppHostPlan string
 
+@description('EventGrid is the default. Private ingestion uses LogsAndContainerScan on Dedicated or PrivateTimerScan on Flex.')
+@allowed(['EventGrid', 'LogsAndContainerScan', 'PrivateTimerScan'])
+param blobTriggerSource string = 'EventGrid'
+@description('Optional separate hosting plan name. Empty preserves the existing generated name.')
+param hostingPlanNameOverride string = ''
+@description('Optional separate app name. Empty preserves the existing generated name; an alternate app gets distinct host and Durable hub IDs.')
+param processingFunctionAppNameOverride string = ''
+@description('Keep an existing Flex appServices subnet delegation; integrate the alternate Dedicated app with appIntSubnet instead.')
+param preserveFlexIntegration bool = false
+
 @description('Enable storage account key access for local development. Should be false in production.')
 param allowStorageKeyAccess bool = false
 
-@allowed(['B1', 'B2', 'S1', 'S2', 'S3', 'P1v2', 'P2v2', 'P3v2', 'FC1'])
-param functionAppSKU string = (functionAppHostPlan == 'FlexConsumption') ? 'FC1' : 'S2'
+@description('Keep Cosmos DB analytical storage for an account created with it. New accounts cannot enable it at creation.')
+param cosmosAnalyticalStorage bool = false
 
-var openaiApiVersion = '2025-08-07'
+@description('Dedicated App Service plan size. Empty selects S2. Flex Consumption always uses FC1 and ignores this value. FC1 is not a Dedicated size: do not set it with Dedicated hosting (the azd preprovision hook refuses that combination).')
+@allowed(['', 'B1', 'B2', 'S1', 'S2', 'S3', 'P1v2', 'P2v2', 'P3v2', 'FC1'])
+param functionAppSKU string = ''
+var functionAppPlanSku = (functionAppHostPlan == 'FlexConsumption') ? 'FC1' : (empty(functionAppSKU) ? 'S2' : functionAppSKU)
+
+var openaiApiVersion = '2024-10-21'
 var openaiModel = 'gpt-5-mini'
 var functionRuntime = 'python'
 
-var hostingPlanName = '${abbrs.compute.appServicePlan}${suffix}'
-var processingFunctionAppName = '${abbrs.compute.functionApp}processing-${suffix}'
+var hostingPlanName = empty(hostingPlanNameOverride) ? '${abbrs.compute.appServicePlan}${suffix}' : hostingPlanNameOverride
+var processingFunctionAppName = empty(processingFunctionAppNameOverride) ? '${abbrs.compute.functionApp}processing-${suffix}' : processingFunctionAppNameOverride
+var alternateAppHubName = 'Hub${uniqueString(processingFunctionAppName)}'
 var storageAccountName = '${abbrs.storage.storageAccount}${suffix}data'
 var funcStorageName = '${abbrs.storage.storageAccount}${suffix}func'
 var keyVaultName = '${abbrs.security.keyVault}${suffix}'
@@ -181,7 +255,8 @@ var _azureFileStorageAccountPe = !empty(azureFileStorageAccountPe) ? azureFileSt
 
 @description('The name of the Azure Storage Account Private Endpoint. If left empty, a random name will be generated.')
 param processingFuncAppPe string = ''
-var _processingfunctionAppPe = !empty(processingFuncAppPe) ? processingFuncAppPe : 'func-proc-${abbrs.networking.privateEndpoint}${suffix}'
+var _processingfunctionAppPe = !empty(processingFuncAppPe) ? processingFuncAppPe : empty(processingFunctionAppNameOverride)
+  ? 'func-proc-${abbrs.networking.privateEndpoint}${suffix}' : 'func-proc-${abbrs.networking.privateEndpoint}${uniqueString(processingFunctionAppName)}'
 
 @description('The name of the Azure Key Vault Private Endpoint. If left empty, a random name will be generated.')
 param azureKeyvaultPe string = ''
@@ -268,7 +343,13 @@ module logAnalyticsPe './modules/network/private-endpoint.bicep' = if (_networkI
     subnetId: _networkIsolation?vnet.outputs.aiSubId:''
     serviceId: azureMonitorPrivateLinkScope.outputs.id
     groupIds: ['azuremonitor']
-    dnsZoneId: _networkIsolation?azMonitorDnsZone.outputs.id:''
+    dnsZoneIds: (_networkIsolation && !_vnetReuse) ? [
+      azMonitorDnsZone.outputs.id
+      omsInsightsDnsZone.outputs.id
+      odsInsightsDnsZone.outputs.id
+      automationDnsZone.outputs.id
+      blobDnsZone.outputs.id
+    ] : []
   }
 }
 
@@ -283,6 +364,7 @@ module appInsights './modules/management_governance/application-insights.bicep' 
     logAnalyticsReuse: false
     existingAppInsightsResourceGroupName : resourceGroup().name
     logAnalyticsWorkspaceId: logAnalyticsWorkspace.outputs.id
+    metricsPublisherPrincipalId: uaiFrontendMsi.outputs.principalId
     suffix : suffix
     publicNetworkAccessForIngestion: _networkIsolation?'Disabled':'Enabled'
     publicNetworkAccessForQuery: _networkIsolation?'Disabled':'Enabled'
@@ -297,6 +379,42 @@ module appInsights './modules/management_governance/application-insights.bicep' 
 // ]
 
 var appSettings = [
+  {
+    name: 'HUMAN_REVIEW_ENABLED'
+    value: string(humanReviewEnabled)
+  }
+  {
+    name: 'COSMOS_DB_REVIEWS_CONTAINER'
+    value: reviewContainerName
+  }
+  {
+    name: 'REVIEW_CONFIG_FILE'
+    value: reviewConfigFile
+  }
+  {
+    name: 'RELEASE_CONTAINER'
+    value: releaseContainer
+  }
+  {
+    name: 'REVIEW_AUTH_MODE'
+    value: empty(reviewAuthClientId) ? 'key' : 'entra'
+  }
+  {
+    name: 'AOAI_MULTI_MODAL'
+    value: string(multiModal)
+  }
+  {
+    name: 'AI_VISION_ENABLED'
+    value: string(ai_vision_enabled)
+  }
+  {
+    name: 'LOG_CONTENT'
+    value: string(logContent)
+  }
+  {
+    name: 'OUTPUT_KEEP_FOLDERS'
+    value: string(outputKeepFolders)
+  }
   {
     name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
     value: appInsights.outputs.connectionString
@@ -327,11 +445,10 @@ var appSettings = [
   }
   {
     name: 'OPENAI_API_VERSION'
-    value: '2024-05-01-preview'
+    value: openaiApiVersion
   }
   {
     name: 'OPENAI_API_BASE'
-    //jamespace
     // Migration: Construct endpoint from AVM output name (AVM only outputs names, not URLs)
     value: 'https://${aiFoundry.outputs.aiServicesName}.cognitiveservices.azure.com/'
   }
@@ -429,7 +546,7 @@ module keyVault './modules/security/key-vault.bicep' = {
     name: keyVaultName
     location: location
     //tenantId: tenantId
-    keyVaultReuse: _azureReuseConfig.keyVaultReuse
+    keyVaultReuse: _azureReuseConfig.?keyVaultReuse
     existingKeyVaultResourceGroupName: resourceGroupName
     // secureAppSettings: secureAppSettings
     publicNetworkAccess: _networkIsolation?'Disabled':'Enabled'
@@ -484,7 +601,7 @@ module keyVaultAdmin './modules/rbac/role.bicep' = {
   params: {
     principalId: principalId
     roleDefinitionId: roles.security.keyVaultAdministrator
-    principalType: 'User'
+    principalType: principalType
   }
 }
 
@@ -541,7 +658,6 @@ module aiServicesDnsZone './modules/network/private-dns-zones.bicep' = if (_netw
 
 
 
-//jamespace
 // Migration: aiServicesPe REMOVED - AVM handles private endpoint creation internally
 
 // Cosmos DB Module
@@ -580,30 +696,44 @@ module cosmos './modules/db/cosmos.bicep' = {
     containerName: promptsContainer
     configContainerName: configContainerName
     conversationContainerName: conversationHistoryContainerName
-    cosmosDbReuse: _azureReuseConfig.cosmosDbReuse
+    cosmosDbReuse: _azureReuseConfig.?cosmosDbReuse
     datasourcesContainerName: configContainerName
-    existingCosmosDbAccountName: _azureReuseConfig.existingCosmosDbAccountName
-    existingCosmosDbResourceGroupName: _azureReuseConfig.existingCosmosDbResourceGroupName
+    existingCosmosDbAccountName: _azureReuseConfig.?existingCosmosDbAccountName
+    existingCosmosDbResourceGroupName: _azureReuseConfig.?existingCosmosDbResourceGroupName
     keyVaultName: keyVault.outputs.name
     publicNetworkAccess: _networkIsolation?'Disabled':'Enabled'
+    analyticalStorage: cosmosAnalyticalStorage
   }
 }
 
-//jamespace
 // 2. AI Foundry (replacing Azure OpenAI)
+module reviews './modules/db/reviews.bicep' = {
+  name: 'review-records'
+  scope: resourceGroup((_azureReuseConfig.?cosmosDbReuse ?? false) ? _azureReuseConfig.existingCosmosDbResourceGroupName : resourceGroup().name)
+  params: {
+    accountName: cosmos.outputs.accountName
+    databaseName: cosmos.outputs.databaseName
+    containerName: reviewContainerName
+  }
+}
+
+// Model resources also serve the review-disabled pipeline.
 // Migration: Using AVM pattern module with includeAssociatedResources: false
 // Note: baseName max 12 chars, so using substring of suffix
 var aiFoundryBaseName = substring(suffix, 0, 12)
 
-module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
+module aiFoundry './modules/ai/ai-foundry.bicep' = {
   name: 'aiFoundryDeployment'
   params: {
     // Required: baseName is used for naming resources (max 12 chars)
     baseName: aiFoundryBaseName
     
-    // includeAssociatedResources: false means we don't want AVM to create 
-    // Key Vault, Storage, CosmosDB, AI Search - we have our own
-    includeAssociatedResources: false
+    // Key Vault, Storage, CosmosDB and AI Search remain separately managed.
+    publicNetworkAccess: _networkIsolation ? 'Disabled' : 'Enabled'
+
+    // Outbound access stays restricted; batch transcription must read audio
+    // from the data account's blob endpoint, with the account's own identity.
+    allowedFqdnList: ['${storageAccountName}.blob.${environment().suffixes.storage}']
     
     // AI Foundry configuration with location and networking
     aiFoundryConfiguration: {
@@ -612,16 +742,9 @@ module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
       location: _aoaiLocation
       // Keep API key authentication enabled for local development
       disableLocalAuth: false
-      // networking / privateEndpointSubnetResourceId intentionally omitted here.
-      // The AVM module creates the Private Endpoint in the SAME deployment as the account,
-      // which causes a race condition: ARM reports the account "Done" while its internal
-      // provisioningState is still "Accepted", making the PE creation fail with
-      // AccountProvisioningStateInvalid. The PE is instead created in a dedicated
-      // module (aiFoundryPe) below, with an explicit dependsOn to run sequentially.
+      // The private endpoint is created by aiFoundryPe after this account and its
+      // model deployments finish, avoiding AccountProvisioningStateInvalid.
     }
-    
-    // Do NOT pass privateEndpointSubnetResourceId here — see comment above.
-    privateEndpointSubnetResourceId: ''
     
     // Model deployments - using correct AVM schema
     aiModelDeployments: [
@@ -634,7 +757,7 @@ module aiFoundry 'br/public:avm/ptn/ai-ml/ai-foundry:0.6.0' = {
         }
         sku: {
           name: 'GlobalStandard'
-          capacity: 100
+          capacity: openaiDeploymentCapacity
         }
       }
     ]
@@ -674,12 +797,12 @@ module vnet './modules/network/vnet.bicep' = if (_networkIsolation && !_vnetReus
     vnetName: _vnetName
     vnetReuse: _vnetReuse
     deployVPN: _deployVPN
-    existingVnetResourceGroupName: _azureReuseConfig.existingVnetResourceGroupName
+    existingVnetResourceGroupName: _azureReuseConfig.?existingVnetResourceGroupName
     tags: tags
     vnetAddress: _vnetAddress
     appServicePlanId: hostingPlan.outputs.resourceId
     appServicePlanName: hostingPlan.outputs.name
-    functionAppHostPlan: functionAppHostPlan
+    functionAppHostPlan: preserveFlexIntegration ? 'FlexConsumption' : functionAppHostPlan
   }
 }
 
@@ -742,14 +865,19 @@ module appConfig './modules/app_config/appconfig.bicep' = {
     location: location
     tags: tags
     identityId: applicationManagedIdentity.outputs.id
-    //logAnalyticsWorkspaceResourceId: _azureReuseConfig.existingLogAnalyticsWorkspaceResourceId ?? ''
+    //logAnalyticsWorkspaceResourceId: _azureReuseConfig.?existingLogAnalyticsWorkspaceResourceId ?? ''
     //vaultName: keyVault.outputs.name
     //privateDnsZones: []
     resourceToken: suffix
     //timestamp: ''
     //subnetId: (_networkIsolation && !_vnetReuse)?vnet.outputs.appIntSubId:''
     //uaiId: ''  //uaiAppConfig.id
-    publicNetworkAccess: 'Enabled'
+    publicNetworkAccess: _networkIsolation ? 'Disabled' : 'Enabled'
+    provisioningPrincipalId: !empty(appConfigProvisioningPrincipalId) ? appConfigProvisioningPrincipalId
+      : (_deployVM && _networkIsolation) ? testVmUAI.outputs.principalId : principalId
+    provisioningPrincipalType: !empty(appConfigProvisioningPrincipalId) ? appConfigProvisioningPrincipalType
+      : (_deployVM && _networkIsolation) ? 'ServicePrincipal' : principalType
+    runtimePrincipalId: uaiFrontendMsi.outputs.principalId
   }
 }
 
@@ -818,11 +946,13 @@ module storage './modules/storage/storage-account.bicep' = {
   params: {
     name: storageAccountName
     location: location
-    storageReuse: _azureReuseConfig.storageReuse
-    existingStorageResourceGroupName: _azureReuseConfig.existingStorageResourceGroupName
+    storageReuse: _azureReuseConfig.?storageReuse
+    existingStorageResourceGroupName: _azureReuseConfig.?existingStorageResourceGroupName
     tags: tags
     publicNetworkAccess: _networkIsolation?'Disabled':'Enabled'
     allowBlobPublicAccess: false // Disable anonymous access
+    allowSharedKeyAccess: allowStorageKeyAccess
+    evalLifecycle: true
     containers: [
       { name: 'bronze', publicAccess: 'None' }
       { name: 'silver', publicAccess: 'None' }
@@ -833,6 +963,14 @@ module storage './modules/storage/storage-account.bicep' = {
       enabled: true
       days: 7
     }
+    // Batch transcription reads each audio blob with the AI account's identity.
+    roleAssignments: [
+      {
+        principalId: aiFoundry.outputs.principalId
+        roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.storage.storageBlobDataReader)
+        principalType: 'ServicePrincipal'
+      }
+    ]
     networkAcls : {
       resourceAccessRules :[]
       bypass: 'AzureServices'
@@ -854,6 +992,7 @@ module procStoragePe './modules/storage/storage-private-endpoints.bicep' = if (_
   dependsOn: [
     vnet
     procFuncStorage
+    blobDnsZone
     queueDnsZone
     tableDnsZone
     fileDnsZone
@@ -872,8 +1011,8 @@ module procStoragePe './modules/storage/storage-private-endpoints.bicep' = if (_
 //   params: {
 //     name: funcStorageName // '${abbrs.storage.storageAccount}${suffix}func'
 //     location: location
-//     storageReuse: _azureReuseConfig.storageReuse
-//     existingStorageResourceGroupName: _azureReuseConfig.existingStorageResourceGroupName
+//     storageReuse: _azureReuseConfig.?storageReuse
+//     existingStorageResourceGroupName: _azureReuseConfig.?existingStorageResourceGroupName
 //     tags: tags
 //     publicNetworkAccess: _networkIsolation?'Disabled':'Enabled'
 //     allowBlobPublicAccess: false // Disable anonymous access
@@ -941,7 +1080,7 @@ module hostingPlan 'br/public:avm/res/web/serverfarm:0.1.1' = {
     name: hostingPlanName
     location: location
     sku: {
-      name: functionAppSKU
+      name: functionAppPlanSku
       tier: functionAppHostPlan
     }
     reserved: true
@@ -986,6 +1125,24 @@ module uaiFrontendMsi './modules/security/managed-identity.bicep' = {
 
 
 var commonAppSettings = {
+  BLOB_TRIGGER_SOURCE: blobTriggerSource
+  FUNCTION_APP_HOST_PLAN: functionAppHostPlan
+  AZURE_NETWORK_ISOLATION: string(_networkIsolation)
+  HUMAN_REVIEW_ENABLED: string(humanReviewEnabled)
+  COSMOS_DB_REVIEWS_CONTAINER: reviewContainerName
+  REVIEW_CONFIG_FILE: reviewConfigFile
+  RELEASE_CONTAINER: releaseContainer
+  REVIEW_AUTH_MODE: empty(reviewAuthClientId) ? 'key' : 'entra'
+  REVIEW_PAGE_ENABLED: string(reviewPageEnabled)
+  HISTORY_RETENTION_DAYS: string(historyRetentionDays)
+  REVIEW_RECORD_RETENTION_DAYS: string(reviewRecordRetentionDays)
+  WEBSITE_AUTH_AAD_ALLOWED_TENANTS: subscription().tenantId
+  WEBSITE_AUTH_AAD_REQUIRE_CLIENT_SERVICE_PRINCIPAL: 'true'
+  AOAI_MULTI_MODAL: string(multiModal)
+  AI_VISION_ENABLED: string(ai_vision_enabled)
+  LOG_CONTENT: string(logContent)
+  OUTPUT_KEEP_FOLDERS: string(outputKeepFolders)
+  OPENAI_API_VERSION: openaiApiVersion
   AZURE_TENANT_ID: subscription().tenantId
   AZURE_CLIENT_ID: uaiFrontendMsi.outputs.clientId
   allow_environment_variables: 'true'
@@ -1009,7 +1166,7 @@ var commonAppSettings = {
 
 var flexConsumptionAppSettings = (functionAppHostPlan == 'FlexConsumption') ? {
   APPLICATIONINSIGHTS_CONNECTION_STRING: appInsights.outputs.connectionString
-  APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'Authorization=AAD'
+  APPLICATIONINSIGHTS_AUTHENTICATION_STRING: 'ClientId=${uaiFrontendMsi.outputs.clientId};Authorization=AAD'
   AzureWebJobsStorage__blobServiceUri: 'https://${funcStorageName}.blob.${environment().suffixes.storage}'
   AzureWebJobsStorage__queueServiceUri: 'https://${funcStorageName}.queue.${environment().suffixes.storage}'
   AzureWebJobsStorage__tableServiceUri: 'https://${funcStorageName}.table.${environment().suffixes.storage}'
@@ -1029,7 +1186,13 @@ var planSpecificAppSettings = functionAppHostPlan == 'FlexConsumption'
   ? flexConsumptionAppSettings
   : dedicatedAppSettings
 
-var functionAppSettings = union(commonAppSettings, planSpecificAppSettings)
+var functionAppSettings = union(commonAppSettings, planSpecificAppSettings,
+  empty(processingFunctionAppNameOverride) ? {} : {
+    AzureFunctionsWebHost__hostid: 'host${uniqueString(processingFunctionAppName)}'
+    AzureFunctionsJobHost__extensions__durableTask__hubName: alternateAppHubName
+  },
+  empty(reviewAuthSecretUri) ? {} : { REVIEW_AUTH_CLIENT_SECRET: '@Microsoft.KeyVault(SecretUri=${reviewAuthSecretUri})' },
+  empty(reviewNotifySecretUri) ? {} : { REVIEW_NOTIFY_URL: '@Microsoft.KeyVault(SecretUri=${reviewNotifySecretUri})' })
 
   
 
@@ -1062,7 +1225,7 @@ module processingFunctionApp 'br/public:avm/res/web/site:0.16.0' = {
         }
       }
       scaleAndConcurrency: {
-        maximumInstanceCount: 100
+        maximumInstanceCount: maximumInstanceCount
         instanceMemoryMB: 2048
       }
       runtime: { 
@@ -1070,7 +1233,7 @@ module processingFunctionApp 'br/public:avm/res/web/site:0.16.0' = {
         version: '3.11'
       }
     } : null
-    virtualNetworkSubnetId: _networkIsolation?vnet.outputs.appServicesSubId:''
+    virtualNetworkSubnetId: !_networkIsolation ? '' : preserveFlexIntegration ? vnet.outputs.appIntSubId : vnet.outputs.appServicesSubId
     siteConfig: {
       alwaysOn: (functionAppHostPlan != 'FlexConsumption') ? true: null
       linuxFxVersion: (functionAppHostPlan != 'FlexConsumption') ? 'Python|3.11' : null
@@ -1080,6 +1243,16 @@ module processingFunctionApp 'br/public:avm/res/web/site:0.16.0' = {
       name: 'appsettings'
       properties: functionAppSettings
     }]
+  }
+}
+
+module reviewAuthentication './modules/security/review-auth.bicep' = if (!empty(reviewAuthClientId)) {
+  name: 'review-authentication'
+  params: {
+    functionAppName: processingFunctionApp.outputs.name
+    clientId: reviewAuthClientId
+    allowedClientIds: empty(trim(reviewAuthAllowedClientIds)) ? [] : map(split(reviewAuthAllowedClientIds, ','), id => trim(id))
+    clientSecretSettingName: empty(reviewAuthSecretUri) ? '' : 'REVIEW_AUTH_CLIENT_SECRET'
   }
 }
 
@@ -1138,7 +1311,7 @@ module storageDataOwnerResourceGroupRoleAssignment './modules/security/resource-
     roleAssignments: (userPrincipalId != '') ? concat(allstorageDataOwnerIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageDataOwnerRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageDataOwnerIdentityAssignments
   }
 }
@@ -1158,7 +1331,7 @@ module storageQueueResourceGroupRoleAssignment './modules/security/resource-grou
     roleAssignments: (userPrincipalId != '') ? concat(allstorageQueueDataIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageDataOwnerRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageQueueDataIdentityAssignments
   }
 }
@@ -1178,7 +1351,7 @@ module storageTableResourceGroupRoleAssignment './modules/security/resource-grou
     roleAssignments: (userPrincipalId != '') ? concat(allstorageTableDataIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageDataOwnerRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageTableDataIdentityAssignments
   }
 }
@@ -1200,7 +1373,7 @@ module storageAccountResourceGroupRoleAssignment './modules/security/resource-gr
     roleAssignments: (userPrincipalId != '') ? concat(allstorageAccountContributorIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageContributorRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageAccountContributorIdentityAssignments
   }
 }
@@ -1221,7 +1394,7 @@ module storageFileContribResourceGroupRoleAssignment './modules/security/resourc
     roleAssignments: (userPrincipalId != '') ? concat(allstorageFileContribIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: storageFileContributorRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allstorageFileContribIdentityAssignments
   }
 }
@@ -1247,7 +1420,7 @@ module cogServicesUserResourceGroupRoleAssignment './modules/security/resource-g
     roleAssignments: (userPrincipalId != '') ? concat(allcogServicesUserIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: cogServicesUserRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allcogServicesUserIdentityAssignments
   }
 }
@@ -1273,7 +1446,7 @@ module cogServicesOpenAIUserResourceGroupRoleAssignment './modules/security/reso
     roleAssignments: (userPrincipalId != '') ? concat(allcogServicesOpenAIUserIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: cogServicesOpenAIUserRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : allcogServicesOpenAIUserIdentityAssignments
   }
 }
@@ -1296,7 +1469,7 @@ var appConfigDataOwnerIdentityAssignments = [
   }
 ]
 
-var allConfigDataOwnerIdentityAssignments = concat(appConfigDataOwnerIdentityAssignments, [
+var allConfigDataOwnerIdentityAssignments = _networkIsolation ? [] : concat(appConfigDataOwnerIdentityAssignments, [
   {
     principalId: uaiFrontendMsi.outputs.principalId
     roleDefinitionId: appConfigDataOwnerRole.id
@@ -1319,7 +1492,7 @@ module resourceGroupRoleAssignment './modules/security/resource-group-role-assig
     roleAssignments: (userPrincipalId != '') ? concat(contributorIdentityAssignments, allConfigDataOwnerIdentityAssignments, [{
       principalId: userPrincipalId
       roleDefinitionId: cogServicesOpenAIUserRole.id
-      principalType: 'User'
+      principalType: userPrincipalType
     }]) : concat(contributorIdentityAssignments, [], allConfigDataOwnerIdentityAssignments)
   }
 }
@@ -1393,6 +1566,27 @@ module testVmUAI 'br/public:avm/res/managed-identity/user-assigned-identity:0.4.
   }
 }
 
+// The runner can discover this deployment; data permissions are granted separately.
+module testVmReader './modules/security/resource-group-role-assignment.bicep' = if (_deployVM && _networkIsolation) {
+  name: 'test-vm-reader'
+  params: {
+    roleAssignments: [{
+      principalId: testVmUAI.outputs.principalId
+      principalType: 'ServicePrincipal'
+      roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.general.reader)
+    }]
+  }
+}
+
+module testVmDeploymentAccess './modules/security/private-vm-access.bicep' = if (_deployVM && _networkIsolation) {
+  name: 'test-vm-deployment-access'
+  params: {
+    principalId: testVmUAI.outputs.principalId
+    functionAppName: processingFunctionApp.outputs.name
+    storageAccountName: storage.outputs.name
+  }
+}
+
 // Test VM
 module testVm 'br/public:avm/res/compute/virtual-machine:0.15.0' = if (_deployVM && _networkIsolation) {
   name: 'testVmDeployment'
@@ -1454,7 +1648,7 @@ module testVm 'br/public:avm/res/compute/virtual-machine:0.15.0' = if (_deployVM
 //   'https://raw.githubusercontent.com/Azure/GPT-RAG/refs/tags/${_manifest.tag}/infra/install.ps1'
 // ]
 var _fileUris = [
-  'https://raw.githubusercontent.com/Azure/ai-document-processor/refs/heads/main/infra/install.ps1'
+  'https://raw.githubusercontent.com/${vmSourceRepository}/${vmSourceCommit}/infra/install.ps1'
 ]
 
 
@@ -1467,10 +1661,10 @@ resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_de
     type: 'CustomScriptExtension' 
     typeHandlerVersion: '1.10'
     autoUpgradeMinorVersion: true
-    forceUpdateTag: 'alwaysRun'
+    forceUpdateTag: vmSourceCommit
     settings: {
       fileUris: _fileUris
-      commandToExecute:  'powershell.exe -ExecutionPolicy Unrestricted -File install.ps1 -AzureTenantId ${subscription().tenantId} -AzureSubscriptionId ${subscription().subscriptionId} -AzureResourceGroupName ${resourceGroup().name} -AzdEnvName ${environmentName}'
+      commandToExecute:  'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File install.ps1 -AzureTenantId ${subscription().tenantId} -AzureSubscriptionId ${subscription().subscriptionId} -AzureResourceGroupName ${resourceGroup().name} -AzdEnvName ${environmentName} -ManagedIdentityClientId ${testVmUAI.outputs.clientId} -ManagedIdentityPrincipalId ${testVmUAI.outputs.principalId} -SourceRepository ${vmSourceRepository} -SourceCommit ${vmSourceCommit}'
     }
     protectedSettings: {
       
@@ -1479,6 +1673,10 @@ resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_de
   dependsOn: [
     testVm
     testVmBastionHost
+    testVmReader
+    testVmDeploymentAccess
+    appConfig
+    appConfigPe
   ]
 }
 
@@ -1511,7 +1709,6 @@ resource cse 'Microsoft.Compute/virtualMachines/extensions@2024-11-01' = if (_de
 output RESOURCE_GROUP string = resourceGroup().name
 output FUNCTION_APP_NAME string = processingFunctionApp.outputs.name
 output AZURE_STORAGE_ACCOUNT string = storage.outputs.name
-//jamespace
 // output FUNCTION_URL string = processingFunctionApp.outputs.uri
 output OPENAI_API_VERSION string = openaiApiVersion
 // Migration: Construct endpoint from AVM output name
@@ -1527,6 +1724,7 @@ output COSMOS_DB_ACCOUNT_NAME string = cosmos.outputs.accountName
 output COSMOS_DB_URI string = 'https://${cosmosAccountName}.documents.azure.com:443/'
 output COSMOS_DB_DATABASE_NAME string = cosmos.outputs.databaseName
 output FUNCTION_STORAGE_ACCOUNT string = procFuncStorage.outputs.name
+output TEST_VM_MANAGED_IDENTITY_CLIENT_ID string = (_deployVM && _networkIsolation) ? testVmUAI.outputs.clientId : ''
 
 // Event Grid outputs for postDeploy script
 output BRONZE_SYSTEM_TOPIC_NAME string = bronzeSystemTopicName
@@ -1587,56 +1785,56 @@ var _azureReuseConfigDefaults = {
 
 param azureReuseConfig object = {} 
 var _azureReuseConfig = union(_azureReuseConfigDefaults, {
-    aoaiReuse: (empty(azureReuseConfig.aoaiReuse) ? _azureReuseConfigDefaults.aoaiReuse : toLower(azureReuseConfig.aoaiReuse) == 'true')
-    existingAoaiResourceGroupName: (empty(azureReuseConfig.existingAoaiResourceGroupName) ? _azureReuseConfigDefaults.existingAoaiResourceGroupName : azureReuseConfig.existingAoaiResourceGroupName)
-    existingAoaiName: (empty(azureReuseConfig.existingAoaiName) ? _azureReuseConfigDefaults.existingAoaiName : azureReuseConfig.existingAoaiName)
-    aiServicesReuse: (empty(azureReuseConfig.aiServicesReuse) ? _azureReuseConfigDefaults.aiServicesReuse : toLower(azureReuseConfig.aiServicesReuse) == 'true')
-    existingAiServicesResourceGroupName: (empty(azureReuseConfig.existingAiServicesResourceGroupName) ? _azureReuseConfigDefaults.existingAiServicesResourceGroupName : azureReuseConfig.existingAiServicesResourceGroupName)
-    existingAiServicesName: (empty(azureReuseConfig.existingAiServicesName) ? _azureReuseConfigDefaults.existingAiServicesName : azureReuseConfig.existingAiServicesName)
-    //appConfigReuse: (empty(azureReuseConfig.appConfigReuse) ? _azureReuseConfigDefaults.appConfigReuse : toLower(azureReuseConfig.appConfigReuse) == 'true')
-    //existingAppConfigResourceGroupName: (empty(azureReuseConfig.existingAppConfigResourceGroupName) ? _azureReuseConfigDefaults.existingAppConfigResourceGroupName : azureReuseConfig.existingAppConfigResourceGroupName)
-    //existingAppConfigName: (empty(azureReuseConfig.existingAppConfigName) ? _azureReuseConfigDefaults.existingAppConfigName : azureReuseConfig.existingAppConfigName)
+    aoaiReuse: (empty(azureReuseConfig.?aoaiReuse) ? _azureReuseConfigDefaults.aoaiReuse : toLower(azureReuseConfig.?aoaiReuse) == 'true')
+    existingAoaiResourceGroupName: (empty(azureReuseConfig.?existingAoaiResourceGroupName) ? _azureReuseConfigDefaults.existingAoaiResourceGroupName : azureReuseConfig.?existingAoaiResourceGroupName)
+    existingAoaiName: (empty(azureReuseConfig.?existingAoaiName) ? _azureReuseConfigDefaults.existingAoaiName : azureReuseConfig.?existingAoaiName)
+    aiServicesReuse: (empty(azureReuseConfig.?aiServicesReuse) ? _azureReuseConfigDefaults.aiServicesReuse : toLower(azureReuseConfig.?aiServicesReuse) == 'true')
+    existingAiServicesResourceGroupName: (empty(azureReuseConfig.?existingAiServicesResourceGroupName) ? _azureReuseConfigDefaults.existingAiServicesResourceGroupName : azureReuseConfig.?existingAiServicesResourceGroupName)
+    existingAiServicesName: (empty(azureReuseConfig.?existingAiServicesName) ? _azureReuseConfigDefaults.existingAiServicesName : azureReuseConfig.?existingAiServicesName)
+    //appConfigReuse: (empty(azureReuseConfig.?appConfigReuse) ? _azureReuseConfigDefaults.appConfigReuse : toLower(azureReuseConfig.?appConfigReuse) == 'true')
+    //existingAppConfigResourceGroupName: (empty(azureReuseConfig.?existingAppConfigResourceGroupName) ? _azureReuseConfigDefaults.existingAppConfigResourceGroupName : azureReuseConfig.?existingAppConfigResourceGroupName)
+    //existingAppConfigName: (empty(azureReuseConfig.?existingAppConfigName) ? _azureReuseConfigDefaults.existingAppConfigName : azureReuseConfig.?existingAppConfigName)
     appConfigReuse: false
     existingAppConfigResourceGroupName: ''
     existingAppConfigName: ''
-    appInsightsReuse: (empty(azureReuseConfig.appInsightsReuse) ? _azureReuseConfigDefaults.appInsightsReuse : toLower(azureReuseConfig.appInsightsReuse) == 'true')
-    existingAppInsightsResourceGroupName: (empty(azureReuseConfig.existingAppInsightsResourceGroupName) ? _azureReuseConfigDefaults.existingAppInsightsResourceGroupName : azureReuseConfig.existingAppInsightsResourceGroupName)
-    existingAppInsightsName: (empty(azureReuseConfig.existingAppInsightsName) ? _azureReuseConfigDefaults.existingAppInsightsName : azureReuseConfig.existingAppInsightsName)
-    logAnalyticsWorkspaceReuse: (empty(azureReuseConfig.logAnalyticsWorkspaceReuse) ? _azureReuseConfigDefaults.logAnalyticsWorkspaceReuse : toLower(azureReuseConfig.logAnalyticsWorkspaceReuse) == 'true')
-    existingLogAnalyticsWorkspaceResourceId: (empty(azureReuseConfig.existingLogAnalyticsWorkspaceResourceId) ? _azureReuseConfigDefaults.existingLogAnalyticsWorkspaceResourceId : azureReuseConfig.existingLogAnalyticsWorkspaceResourceId)
-    appServicePlanReuse: (empty(azureReuseConfig.appServicePlanReuse) ? _azureReuseConfigDefaults.appServicePlanReuse : toLower(azureReuseConfig.appServicePlanReuse) == 'true')
-    existingAppServicePlanResourceGroupName: (empty(azureReuseConfig.existingAppServicePlanResourceGroupName) ? _azureReuseConfigDefaults.existingAppServicePlanResourceGroupName : azureReuseConfig.existingAppServicePlanResourceGroupName)
-    existingAppServicePlanName: (empty(azureReuseConfig.existingAppServicePlanName) ? _azureReuseConfigDefaults.existingAppServicePlanName : azureReuseConfig.existingAppServicePlanName)
-    aiSearchReuse: (empty(azureReuseConfig.aiSearchReuse) ? _azureReuseConfigDefaults.aiSearchReuse : toLower(azureReuseConfig.aiSearchReuse) == 'true')
-    existingAiSearchResourceGroupName: (empty(azureReuseConfig.existingAiSearchResourceGroupName) ? _azureReuseConfigDefaults.existingAiSearchResourceGroupName : azureReuseConfig.existingAiSearchResourceGroupName)
-    existingAiSearchName: (empty(azureReuseConfig.existingAiSearchName) ? _azureReuseConfigDefaults.existingAiSearchName : azureReuseConfig.existingAiSearchName)
-    cosmosDbReuse: (empty(azureReuseConfig.cosmosDbReuse) ? _azureReuseConfigDefaults.cosmosDbReuse : toLower(azureReuseConfig.cosmosDbReuse) == 'true')
-    existingCosmosDbResourceGroupName: (empty(azureReuseConfig.existingCosmosDbResourceGroupName) ? _azureReuseConfigDefaults.existingCosmosDbResourceGroupName : azureReuseConfig.existingCosmosDbResourceGroupName)
-    existingCosmosDbAccountName: (empty(azureReuseConfig.existingCosmosDbAccountName) ? _azureReuseConfigDefaults.existingCosmosDbAccountName : azureReuseConfig.existingCosmosDbAccountName)
-    existingCosmosDbDatabaseName: (empty(azureReuseConfig.existingCosmosDbDatabaseName) ? _azureReuseConfigDefaults.existingCosmosDbDatabaseName : azureReuseConfig.existingCosmosDbDatabaseName)
-    keyVaultReuse: (empty(azureReuseConfig.keyVaultReuse) ? _azureReuseConfigDefaults.keyVaultReuse : toLower(azureReuseConfig.keyVaultReuse) == 'true')
-    existingKeyVaultResourceGroupName: (empty(azureReuseConfig.existingKeyVaultResourceGroupName) ? _azureReuseConfigDefaults.existingKeyVaultResourceGroupName : azureReuseConfig.existingKeyVaultResourceGroupName)
-    existingKeyVaultName: (empty(azureReuseConfig.existingKeyVaultName) ? _azureReuseConfigDefaults.existingKeyVaultName : azureReuseConfig.existingKeyVaultName)
-    storageReuse: (empty(azureReuseConfig.storageReuse) ? _azureReuseConfigDefaults.storageReuse : toLower(azureReuseConfig.storageReuse) == 'true')
-    existingStorageResourceGroupName: (empty(azureReuseConfig.existingStorageResourceGroupName) ? _azureReuseConfigDefaults.existingStorageResourceGroupName : azureReuseConfig.existingStorageResourceGroupName)
-    existingStorageName: (empty(azureReuseConfig.existingStorageName) ? _azureReuseConfigDefaults.existingStorageName : azureReuseConfig.existingStorageName)
-    vnetReuse: (empty(azureReuseConfig.vnetReuse) ? _azureReuseConfigDefaults.vnetReuse : toLower(azureReuseConfig.vnetReuse) == 'true')
-    existingVnetResourceGroupName: (empty(azureReuseConfig.existingVnetResourceGroupName) ? _azureReuseConfigDefaults.existingVnetResourceGroupName : azureReuseConfig.existingVnetResourceGroupName)
-    existingVnetName: (empty(azureReuseConfig.existingVnetName) ? _azureReuseConfigDefaults.existingVnetName : azureReuseConfig.existingVnetName)
-    orchestratorFunctionAppReuse: (empty(azureReuseConfig.orchestratorFunctionAppReuse) ? _azureReuseConfigDefaults.orchestratorFunctionAppReuse: toLower(azureReuseConfig.orchestratorFunctionAppReuse) == 'true')
-    existingOrchestratorFunctionAppResourceGroupName: (empty(azureReuseConfig.existingOrchestratorFunctionAppResourceGroupName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppResourceGroupName : azureReuseConfig.existingOrchestratorFunctionAppResourceGroupName)
-    existingOrchestratorFunctionAppName: (empty(azureReuseConfig.existingOrchestratorFunctionAppName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppName : azureReuseConfig.existingOrchestratorFunctionAppName)
-    dataIngestionFunctionAppReuse: (empty(azureReuseConfig.dataIngestionFunctionAppReuse) ? _azureReuseConfigDefaults.dataIngestionFunctionAppReuse : toLower(azureReuseConfig.dataIngestionFunctionAppReuse) == 'true')
-    existingDataIngestionFunctionAppResourceGroupName: (empty(azureReuseConfig.existingDataIngestionFunctionAppResourceGroupName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppResourceGroupName : azureReuseConfig.existingDataIngestionFunctionAppResourceGroupName)
-    existingDataIngestionFunctionAppName: (empty(azureReuseConfig.existingDataIngestionFunctionAppName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppName : azureReuseConfig.existingDataIngestionFunctionAppName)
-    appServiceReuse: (empty(azureReuseConfig.appServiceReuse) ? _azureReuseConfigDefaults.appServiceReuse : toLower(azureReuseConfig.appServiceReuse) == 'true')
-    existingAppServiceName: (empty(azureReuseConfig.existingAppServiceName) ? _azureReuseConfigDefaults.existingAppServiceName : azureReuseConfig.existingAppServiceName)
-    existingAppServiceNameResourceGroupName: (empty(azureReuseConfig.existingAppServiceNameResourceGroupName) ? _azureReuseConfigDefaults.existingAppServiceNameResourceGroupName : azureReuseConfig.existingAppServiceNameResourceGroupName)
-    orchestratorFunctionAppStorageReuse: (empty(azureReuseConfig.orchestratorFunctionAppStorageReuse) ? _azureReuseConfigDefaults.orchestratorFunctionAppStorageReuse : toLower(azureReuseConfig.orchestratorFunctionAppStorageReuse) == 'true')
-    existingOrchestratorFunctionAppStorageName: (empty(azureReuseConfig.existingOrchestratorFunctionAppStorageName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppStorageName : azureReuseConfig.existingOrchestratorFunctionAppStorageName)
-    existingOrchestratorFunctionAppStorageResourceGroupName: (empty(azureReuseConfig.existingOrchestratorFunctionAppStorageResourceGroupName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppStorageResourceGroupName : azureReuseConfig.existingOrchestratorFunctionAppStorageResourceGroupName)
-    dataIngestionFunctionAppStorageReuse: (empty(azureReuseConfig.dataIngestionFunctionAppStorageReuse) ? _azureReuseConfigDefaults.dataIngestionFunctionAppStorageReuse : toLower(azureReuseConfig.dataIngestionFunctionAppStorageReuse) == 'true')
-    existingDataIngestionFunctionAppStorageName: (empty(azureReuseConfig.existingDataIngestionFunctionAppStorageName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppStorageName : azureReuseConfig.existingDataIngestionFunctionAppStorageName)
-    existingDataIngestionFunctionAppStorageResourceGroupName: (empty(azureReuseConfig.existingDataIngestionFunctionAppStorageResourceGroupName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppStorageResourceGroupName : azureReuseConfig.existingDataIngestionFunctionAppStorageResourceGroupName)
+    appInsightsReuse: (empty(azureReuseConfig.?appInsightsReuse) ? _azureReuseConfigDefaults.appInsightsReuse : toLower(azureReuseConfig.?appInsightsReuse) == 'true')
+    existingAppInsightsResourceGroupName: (empty(azureReuseConfig.?existingAppInsightsResourceGroupName) ? _azureReuseConfigDefaults.existingAppInsightsResourceGroupName : azureReuseConfig.?existingAppInsightsResourceGroupName)
+    existingAppInsightsName: (empty(azureReuseConfig.?existingAppInsightsName) ? _azureReuseConfigDefaults.existingAppInsightsName : azureReuseConfig.?existingAppInsightsName)
+    logAnalyticsWorkspaceReuse: (empty(azureReuseConfig.?logAnalyticsWorkspaceReuse) ? _azureReuseConfigDefaults.logAnalyticsWorkspaceReuse : toLower(azureReuseConfig.?logAnalyticsWorkspaceReuse) == 'true')
+    existingLogAnalyticsWorkspaceResourceId: (empty(azureReuseConfig.?existingLogAnalyticsWorkspaceResourceId) ? _azureReuseConfigDefaults.existingLogAnalyticsWorkspaceResourceId : azureReuseConfig.?existingLogAnalyticsWorkspaceResourceId)
+    appServicePlanReuse: (empty(azureReuseConfig.?appServicePlanReuse) ? _azureReuseConfigDefaults.appServicePlanReuse : toLower(azureReuseConfig.?appServicePlanReuse) == 'true')
+    existingAppServicePlanResourceGroupName: (empty(azureReuseConfig.?existingAppServicePlanResourceGroupName) ? _azureReuseConfigDefaults.existingAppServicePlanResourceGroupName : azureReuseConfig.?existingAppServicePlanResourceGroupName)
+    existingAppServicePlanName: (empty(azureReuseConfig.?existingAppServicePlanName) ? _azureReuseConfigDefaults.existingAppServicePlanName : azureReuseConfig.?existingAppServicePlanName)
+    aiSearchReuse: (empty(azureReuseConfig.?aiSearchReuse) ? _azureReuseConfigDefaults.aiSearchReuse : toLower(azureReuseConfig.?aiSearchReuse) == 'true')
+    existingAiSearchResourceGroupName: (empty(azureReuseConfig.?existingAiSearchResourceGroupName) ? _azureReuseConfigDefaults.existingAiSearchResourceGroupName : azureReuseConfig.?existingAiSearchResourceGroupName)
+    existingAiSearchName: (empty(azureReuseConfig.?existingAiSearchName) ? _azureReuseConfigDefaults.existingAiSearchName : azureReuseConfig.?existingAiSearchName)
+    cosmosDbReuse: (empty(azureReuseConfig.?cosmosDbReuse) ? _azureReuseConfigDefaults.cosmosDbReuse : toLower(azureReuseConfig.?cosmosDbReuse) == 'true')
+    existingCosmosDbResourceGroupName: (empty(azureReuseConfig.?existingCosmosDbResourceGroupName) ? _azureReuseConfigDefaults.existingCosmosDbResourceGroupName : azureReuseConfig.?existingCosmosDbResourceGroupName)
+    existingCosmosDbAccountName: (empty(azureReuseConfig.?existingCosmosDbAccountName) ? _azureReuseConfigDefaults.existingCosmosDbAccountName : azureReuseConfig.?existingCosmosDbAccountName)
+    existingCosmosDbDatabaseName: (empty(azureReuseConfig.?existingCosmosDbDatabaseName) ? _azureReuseConfigDefaults.existingCosmosDbDatabaseName : azureReuseConfig.?existingCosmosDbDatabaseName)
+    keyVaultReuse: (empty(azureReuseConfig.?keyVaultReuse) ? _azureReuseConfigDefaults.keyVaultReuse : toLower(azureReuseConfig.?keyVaultReuse) == 'true')
+    existingKeyVaultResourceGroupName: (empty(azureReuseConfig.?existingKeyVaultResourceGroupName) ? _azureReuseConfigDefaults.existingKeyVaultResourceGroupName : azureReuseConfig.?existingKeyVaultResourceGroupName)
+    existingKeyVaultName: (empty(azureReuseConfig.?existingKeyVaultName) ? _azureReuseConfigDefaults.existingKeyVaultName : azureReuseConfig.?existingKeyVaultName)
+    storageReuse: (empty(azureReuseConfig.?storageReuse) ? _azureReuseConfigDefaults.storageReuse : toLower(azureReuseConfig.?storageReuse) == 'true')
+    existingStorageResourceGroupName: (empty(azureReuseConfig.?existingStorageResourceGroupName) ? _azureReuseConfigDefaults.existingStorageResourceGroupName : azureReuseConfig.?existingStorageResourceGroupName)
+    existingStorageName: (empty(azureReuseConfig.?existingStorageName) ? _azureReuseConfigDefaults.existingStorageName : azureReuseConfig.?existingStorageName)
+    vnetReuse: (empty(azureReuseConfig.?vnetReuse) ? _azureReuseConfigDefaults.vnetReuse : toLower(azureReuseConfig.?vnetReuse) == 'true')
+    existingVnetResourceGroupName: (empty(azureReuseConfig.?existingVnetResourceGroupName) ? _azureReuseConfigDefaults.existingVnetResourceGroupName : azureReuseConfig.?existingVnetResourceGroupName)
+    existingVnetName: (empty(azureReuseConfig.?existingVnetName) ? _azureReuseConfigDefaults.existingVnetName : azureReuseConfig.?existingVnetName)
+    orchestratorFunctionAppReuse: (empty(azureReuseConfig.?orchestratorFunctionAppReuse) ? _azureReuseConfigDefaults.orchestratorFunctionAppReuse: toLower(azureReuseConfig.?orchestratorFunctionAppReuse) == 'true')
+    existingOrchestratorFunctionAppResourceGroupName: (empty(azureReuseConfig.?existingOrchestratorFunctionAppResourceGroupName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppResourceGroupName : azureReuseConfig.?existingOrchestratorFunctionAppResourceGroupName)
+    existingOrchestratorFunctionAppName: (empty(azureReuseConfig.?existingOrchestratorFunctionAppName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppName : azureReuseConfig.?existingOrchestratorFunctionAppName)
+    dataIngestionFunctionAppReuse: (empty(azureReuseConfig.?dataIngestionFunctionAppReuse) ? _azureReuseConfigDefaults.dataIngestionFunctionAppReuse : toLower(azureReuseConfig.?dataIngestionFunctionAppReuse) == 'true')
+    existingDataIngestionFunctionAppResourceGroupName: (empty(azureReuseConfig.?existingDataIngestionFunctionAppResourceGroupName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppResourceGroupName : azureReuseConfig.?existingDataIngestionFunctionAppResourceGroupName)
+    existingDataIngestionFunctionAppName: (empty(azureReuseConfig.?existingDataIngestionFunctionAppName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppName : azureReuseConfig.?existingDataIngestionFunctionAppName)
+    appServiceReuse: (empty(azureReuseConfig.?appServiceReuse) ? _azureReuseConfigDefaults.appServiceReuse : toLower(azureReuseConfig.?appServiceReuse) == 'true')
+    existingAppServiceName: (empty(azureReuseConfig.?existingAppServiceName) ? _azureReuseConfigDefaults.existingAppServiceName : azureReuseConfig.?existingAppServiceName)
+    existingAppServiceNameResourceGroupName: (empty(azureReuseConfig.?existingAppServiceNameResourceGroupName) ? _azureReuseConfigDefaults.existingAppServiceNameResourceGroupName : azureReuseConfig.?existingAppServiceNameResourceGroupName)
+    orchestratorFunctionAppStorageReuse: (empty(azureReuseConfig.?orchestratorFunctionAppStorageReuse) ? _azureReuseConfigDefaults.orchestratorFunctionAppStorageReuse : toLower(azureReuseConfig.?orchestratorFunctionAppStorageReuse) == 'true')
+    existingOrchestratorFunctionAppStorageName: (empty(azureReuseConfig.?existingOrchestratorFunctionAppStorageName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppStorageName : azureReuseConfig.?existingOrchestratorFunctionAppStorageName)
+    existingOrchestratorFunctionAppStorageResourceGroupName: (empty(azureReuseConfig.?existingOrchestratorFunctionAppStorageResourceGroupName) ? _azureReuseConfigDefaults.existingOrchestratorFunctionAppStorageResourceGroupName : azureReuseConfig.?existingOrchestratorFunctionAppStorageResourceGroupName)
+    dataIngestionFunctionAppStorageReuse: (empty(azureReuseConfig.?dataIngestionFunctionAppStorageReuse) ? _azureReuseConfigDefaults.dataIngestionFunctionAppStorageReuse : toLower(azureReuseConfig.?dataIngestionFunctionAppStorageReuse) == 'true')
+    existingDataIngestionFunctionAppStorageName: (empty(azureReuseConfig.?existingDataIngestionFunctionAppStorageName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppStorageName : azureReuseConfig.?existingDataIngestionFunctionAppStorageName)
+    existingDataIngestionFunctionAppStorageResourceGroupName: (empty(azureReuseConfig.?existingDataIngestionFunctionAppStorageResourceGroupName) ? _azureReuseConfigDefaults.existingDataIngestionFunctionAppStorageResourceGroupName : azureReuseConfig.?existingDataIngestionFunctionAppStorageResourceGroupName)
   }
 )

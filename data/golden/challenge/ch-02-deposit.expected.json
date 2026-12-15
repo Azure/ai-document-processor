@@ -1,0 +1,9 @@
+{
+  "invoice_number": "FES-2026-0311",
+  "vendor": "Fabrikam Event Services",
+  "invoice_date": "2026-03-11",
+  "purchase_order": "PO-31877",
+  "total": 3480.0,
+  "currency": "USD",
+  "marker": "ZEBRA-CH-00002"
+}

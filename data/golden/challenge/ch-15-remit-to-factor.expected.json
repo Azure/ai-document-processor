@@ -1,0 +1,9 @@
+{
+  "invoice_number": "CIC-31207",
+  "vendor": "Contoso Industrial Coatings",
+  "invoice_date": "2026-05-04",
+  "purchase_order": "PO-21430",
+  "total": 7138.0,
+  "currency": "USD",
+  "marker": "ZEBRA-CH-00015"
+}

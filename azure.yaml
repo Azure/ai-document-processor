@@ -11,8 +11,20 @@ services:
     project: ./pipeline
     language: python
     host: function
+    resourceName: ${PROCESSING_FUNCTION_APP_NAME}
 
 hooks:
+  preprovision:
+    posix:
+      shell: sh
+      run: scripts/checkIngestion.sh preprovision
+      interactive: false
+      continueOnError: false
+    windows:
+      shell: pwsh
+      run: scripts/checkIngestion.ps1 preprovision
+      interactive: false
+      continueOnError: false
   postprovision:
     posix:
       run: scripts/postprovision.sh
@@ -26,4 +38,15 @@ hooks:
     windows:
       run: scripts/postDeploy.ps1
       interactive: true
+      continueOnError: false
+  predeploy:
+    posix:
+      shell: sh
+      run: scripts/checkIngestion.sh predeploy
+      interactive: false
+      continueOnError: false
+    windows:
+      shell: pwsh
+      run: scripts/checkIngestion.ps1 predeploy
+      interactive: false
       continueOnError: false
