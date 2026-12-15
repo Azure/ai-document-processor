@@ -388,3 +388,33 @@ def test_correction_telemetry_contains_field_names_without_values(monkeypatch, c
         updateReview.run.build().get_user_function()(record)
     assert 'vendor' in caplog.text
     assert 'ZEBRA-sensitive' not in caplog.text
+
+
+AZURE_INNER_ERROR = '''(InvalidRequest) Invalid request.
+Code: InvalidRequest
+Message: Invalid request.
+Inner error: {
+    "code": "InvalidContent",
+    "message": "The file is corrupted or format is unsupported. Refer to documentation for the list of supported formats."
+}'''
+
+
+def test_failure_summary_keeps_the_service_inner_error():
+    from pipelineUtils.review_flow import safe_error
+    reported = Exception("Activity function 'runDocIntel' failed: HttpResponseError: " + AZURE_INNER_ERROR
+                         + '\nTraceback (most recent call last):\n  File "/home/site/wwwroot/activities/runDocIntel.py", line 40')
+    text = safe_error(reported)
+    assert text == ("Activity function 'runDocIntel' failed: HttpResponseError: (InvalidRequest) Invalid request."
+                    " Inner error: (InvalidContent) The file is corrupted or format is unsupported."
+                    " Refer to documentation for the list of supported formats.")
+    assert '\n' not in text and 'wwwroot' not in text
+
+
+def test_failure_summary_keeps_the_inner_error_within_the_bound():
+    from azure.core.exceptions import HttpResponseError
+    from pipelineUtils.review_flow import safe_error
+    text = safe_error(HttpResponseError(message='x' * 400 + '\n' + AZURE_INNER_ERROR.split('\n', 1)[1]))
+    assert len(text) == 300 and text.startswith('HttpResponseError: xxx')
+    assert text.endswith('Inner error: (InvalidContent) The file is corrupted or format is unsupported.'
+                         ' Refer to documentation for the list of supported formats.')
+    assert safe_error(HttpResponseError(message=AZURE_INNER_ERROR)).count('InvalidContent') == 1

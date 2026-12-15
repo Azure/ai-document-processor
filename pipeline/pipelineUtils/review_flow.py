@@ -212,6 +212,17 @@ def safe_error(error):
         line = lines[0] if lines else ''
         if isinstance(error, BaseException) and type(error) is not Exception:
             line = f'{type(error).__name__}: {line}'.rstrip(': ')
+    # Azure SDK errors put the service's own explanation in a multi-line 'Inner error:' block.
+    inner = re.search(r'Inner error:\s*(\{.*)', str(error), re.S)
+    detail = ''
+    if inner:
+        code = re.search(r'"code"\s*:\s*"([^"]*)"', inner.group(1))
+        message = re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"', inner.group(1))
+        detail = ' '.join(x for x in (code and f'({code.group(1)})', message and message.group(1)) if x)
+        detail = ' '.join(detail.replace('\\n', ' ').split())
+    if detail and detail not in line:
+        suffix = (' Inner error: ' + detail)[:200]
+        line = line[:300 - len(suffix)] + suffix
     line = re.sub(r'(?<![\w.])(?:[A-Za-z]:)?[\\/][^\s\'",]*', '<path>', line)
     return line[:300] or type(error).__name__
 
