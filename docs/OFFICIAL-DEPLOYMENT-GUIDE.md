@@ -125,7 +125,17 @@ pipeline/
 | **Cold Starts** | None (Always On) | Possible |
 | **SSH Access** | Available | Not available |
 | **Debugging** | Easier | More difficult |
-| **SKU Options** | B1, B2, S1, S2, S3, P1v2, P2v2, P3v2 | FC1 |
+| **SKU Options** | `FUNCTION_APP_SKU`: B1, B2, S1, S2 (default), S3, P1v2, P2v2, P3v2 | FC1 (fixed) |
+
+For Dedicated, set the plan size before provisioning, or change it later and
+provision again:
+
+```bash
+azd env set FUNCTION_APP_SKU P1v2
+azd provision
+```
+
+Leaving `FUNCTION_APP_SKU` unset or empty deploys `S2`. Flex Consumption ignores it.
 
 Dedicated templates enable Always On. The predeploy, postprovision and postdeploy
 checks read the actual hosting plan and require the live setting to be `true`
@@ -231,6 +241,7 @@ type on existing role assignments without changing their names, scopes or roles.
 | `VM_SOURCE_COMMIT` | *(required for VM deployment)* | Published full 40-character Git commit; the VM downloads its installer and checks out this same commit |
 | `AZURE_TENANT_ID` | *(none)* | Tenant of the deployment. The deployment hooks require it in the azd environment |
 | `FUNCTION_APP_HOST_PLAN` | *(required; prompted if unset)* | `FlexConsumption` (serverless, uses Container Apps quota) or `Dedicated` (uses App Service Plan VM quota). With `--no-prompt` it must be set |
+| `FUNCTION_APP_SKU` | `S2` | Dedicated App Service plan size: `B1`, `B2`, `S1`, `S2`, `S3`, `P1v2`, `P2v2` or `P3v2`. Ignored by Flex Consumption |
 | `BLOB_TRIGGER_SOURCE` | `EventGrid` | `EventGrid` for public installations; `LogsAndContainerScan` (Dedicated) or `PrivateTimerScan` (Flex Consumption) with network isolation. See [private networking](privateNetworking.md) |
 | `OPENAI_DEPLOYMENT_CAPACITY` | `100` | Capacity of the `gpt-5-mini` GlobalStandard deployment. Lower it to match regional quota |
 | `HUMAN_REVIEW_ENABLED` | `false` | Turn on the human review step. See [human review](humanReview.md) for its other settings |

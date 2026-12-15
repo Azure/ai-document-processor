@@ -26,6 +26,9 @@
         "functionAppHostPlan": {
             "value": "${FUNCTION_APP_HOST_PLAN}"
         },
+        "functionAppSKU": {
+            "value": "${FUNCTION_APP_SKU=}"
+        },
         "blobTriggerSource": {
             "value": "${BLOB_TRIGGER_SOURCE=EventGrid}"
         },

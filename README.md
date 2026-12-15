@@ -91,7 +91,8 @@ Quota:
 - The model region (`AOAI_LOCATION`, default the deployment region) needs
   `gpt-5-mini` GlobalStandard quota for the deployment capacity, 100 by default. Set
   `OPENAI_DEPLOYMENT_CAPACITY` to a lower value to match available quota.
-- Dedicated hosting needs App Service plan quota for the SKU (`S2` by default). Flex
+- Dedicated hosting needs App Service plan quota for the SKU (`S2` by default; set
+  `FUNCTION_APP_SKU` to change it). Flex
   Consumption needs a Flex-enabled region with regional memory quota (2,048 MB per instance).
 - A private installation with a test VM needs VM-family quota for `AZURE_VM_SIZE`
   (default `Standard_D8s_v5`, eight vCPUs).

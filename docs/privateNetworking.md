@@ -51,7 +51,7 @@ For private Flex, use `FlexConsumption` and `PrivateTimerScan` in place of
 `Dedicated` and `LogsAndContainerScan` in the provisioning steps. Use SKU
 `FC1` in a Flex-enabled region with available regional memory quota. Each Flex
 worker uses 2,048 MB. The template delegates the integration subnet to
-`Microsoft.App/environments` for Flex. The default Dedicated SKU is `S2`.
+`Microsoft.App/environments` for Flex. The default Dedicated SKU is `S2`; set `FUNCTION_APP_SKU` to change it.
 A new jump VM also needs VM-family quota for the selected `vmSize` (eight vCPUs
 for the default `Standard_D8s_v5`). Both plans require quota for the selected
 model, deployment type and region.

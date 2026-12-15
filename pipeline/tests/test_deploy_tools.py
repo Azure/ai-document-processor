@@ -111,6 +111,20 @@ def test_vm_antimalware_follows_its_documented_environment_variable():
     assert json.loads((root / 'infra/main.json').read_bytes())['parameters']['vmAntiMalware']['defaultValue'] is True
 
 
+def test_dedicated_plan_size_follows_its_environment_variable():
+    root = Path(__file__).resolve().parents[2]
+    parameters = json.loads((root / 'infra/main.parameters.json').read_text())['parameters']
+    assert parameters['functionAppSKU'] == {'value': '${FUNCTION_APP_SKU=}'}
+    template = json.loads((root / 'infra/main.json').read_bytes())
+    assert template['parameters']['functionAppSKU']['defaultValue'] == ''
+    # Empty keeps S2 on Dedicated; Flex Consumption always uses FC1.
+    assert template['variables']['functionAppPlanSku'] == (
+        "[if(equals(parameters('functionAppHostPlan'), 'FlexConsumption'), 'FC1', "
+        "if(empty(parameters('functionAppSKU')), 'S2', parameters('functionAppSKU')))]")
+    assert template['resources']['hostingPlan']['properties']['parameters']['sku']['value']['name'] == (
+        "[variables('functionAppPlanSku')]")
+
+
 @pytest.mark.parametrize('module,account', [('storagePe', 'storage'), ('procStoragePe', 'procFuncStorage')])
 def test_private_endpoint_writes_on_each_storage_account_are_serial(module, account):
     compiled = Path(__file__).resolve().parents[2] / 'infra/main.json'

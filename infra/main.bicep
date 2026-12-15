@@ -200,8 +200,10 @@ param allowStorageKeyAccess bool = false
 @description('Keep Cosmos DB analytical storage for an account created with it. New accounts cannot enable it at creation.')
 param cosmosAnalyticalStorage bool = false
 
-@allowed(['B1', 'B2', 'S1', 'S2', 'S3', 'P1v2', 'P2v2', 'P3v2', 'FC1'])
-param functionAppSKU string = (functionAppHostPlan == 'FlexConsumption') ? 'FC1' : 'S2'
+@description('Dedicated App Service plan size. Empty selects S2. Flex Consumption always uses FC1.')
+@allowed(['', 'B1', 'B2', 'S1', 'S2', 'S3', 'P1v2', 'P2v2', 'P3v2', 'FC1'])
+param functionAppSKU string = ''
+var functionAppPlanSku = (functionAppHostPlan == 'FlexConsumption') ? 'FC1' : (empty(functionAppSKU) ? 'S2' : functionAppSKU)
 
 var openaiApiVersion = '2024-10-21'
 var openaiModel = 'gpt-5-mini'
@@ -1066,7 +1068,7 @@ module hostingPlan 'br/public:avm/res/web/serverfarm:0.1.1' = {
     name: hostingPlanName
     location: location
     sku: {
-      name: functionAppSKU
+      name: functionAppPlanSku
       tier: functionAppHostPlan
     }
     reserved: true
