@@ -56,6 +56,19 @@ A new jump VM also needs VM-family quota for the selected `vmSize` (eight vCPUs
 for the default `Standard_D8s_v5`). Both plans require quota for the selected
 model, deployment type and region.
 
+Check quota for your subscription and region before deploying; the regions in
+examples are examples, and one may have no quota for a given SKU in your
+subscription. A preflight or deployment failure that reports a quota limit of 0
+is the symptom. From Bash (Git Bash on Windows), with the `quota` CLI extension:
+
+```sh
+./commandUtils/quota/check-asp-quota.sh -l <region> -s <subscription-id>
+./commandUtils/quota/check-vm-quota.sh -l <region> -s <subscription-id>
+```
+
+The first lists App Service plan SKUs with a non-zero limit, including the chosen
+`FUNCTION_APP_SKU` (`S2` by default for Dedicated); the second covers the VM size.
+
 ### New jump VM: ARM first, then private hooks and deployment
 
 The initial runner cannot use the new VM before it exists. Provision infrastructure
@@ -63,6 +76,15 @@ with Azure CLI from the already authenticated provisioning identity, then run th
 data-plane hooks and application deployment inside the VNet. Do not run the first
 `azd provision` from an external laptop: its postprovision hook needs private access
 and the selected seed identity. A failed hook is not a completed provision.
+
+#### Resource group
+
+Both flows deploy into an existing resource group. Create it first, in the region
+you will deploy to:
+
+```sh
+az group create --name <resource-group> --location <region> --subscription <subscription-id>
+```
 
 #### Key Vault for the VM password
 
@@ -244,8 +266,13 @@ Wait for the ARM deployment, including the VM extension and configuration seed,
 to succeed. Retain the returned VM managed-identity client ID. The VM bootstrap
 checks out the pinned commit to `C:\github\ai-document-processor` and logs to
 `C:\WindowsAzure\Logs\CMFAI_CustomScriptExtension.txt` and
-`C:\WindowsAzure\Logs\adp-bootstrap-*`. Sign in through Bastion and work from that
-checkout with the same environment name. The bootstrap uses its own SYSTEM
+`C:\WindowsAzure\Logs\adp-bootstrap-*`. Sign in through Bastion (or use
+[run commands](#run-the-handoff-without-bastion)) and work from that checkout with
+the same environment name. The Bastion user is `adp-user` (or your `vmUserName`)
+and the password is the secret in the
+[Key Vault for the VM password](#key-vault-for-the-vm-password). The bootstrap
+installs PowerShell 7 (`pwsh`); open a `pwsh` terminal for the commands below,
+which need PowerShell 7.4 or later and do not run in Windows PowerShell 5.1. The bootstrap uses its own SYSTEM
 profile; an interactive user must authenticate explicitly rather than inheriting
 that profile. The bootstrap installs azd 1.14.100, which prints a warning that it is
 out of date on every command; the warning is expected and the commands below work
@@ -294,8 +321,19 @@ azd deploy --environment $env:AZURE_ENV_NAME --no-prompt
 The loop refreshes local values from the exact ARM deployment, including the app
 selected for azd deployment. It does not copy credentials or the private parameter
 file to the VM. The ordinary postprovision hook verifies/seeds configuration and
-uploads initial prompts; predeploy and postdeploy hooks then run normally. Enable
-`EVAL_ON_DEPLOY` as described in [evaluation](evaluation.md) when validating a release.
+uploads initial prompts; predeploy and postdeploy hooks then run normally. To
+evaluate each deployment, set `EVAL_ON_DEPLOY` (and optionally `EVAL_TIERS`) in the
+VM's azd environment, where the hooks run, before `azd deploy`; see
+[evaluation](evaluation.md):
+
+```powershell
+azd env set EVAL_ON_DEPLOY true --environment $env:AZURE_ENV_NAME --no-prompt
+azd env set EVAL_TIERS core --environment $env:AZURE_ENV_NAME --no-prompt   # optional; unset runs every tier
+```
+
+`azd env get-value` for a name that was never set fails with an error that the
+key was not found in the environment values. That only means the value is unset,
+and the hooks then use their default (`EVAL_ON_DEPLOY` off, every tier).
 Neither an ARM success nor a VM installation alone establishes an exercised app.
 
 #### Run the handoff without Bastion

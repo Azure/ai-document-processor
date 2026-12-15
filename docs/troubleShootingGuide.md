@@ -149,6 +149,19 @@ AI Services identity has no read role on the data storage account. With review o
 the case moves to `needs_attention` at `speechToText`; cancel it. With review off,
 the orchestration fails after five attempts.
 
+### A changed setting has no effect
+
+Each case captures its review settings (whether review and notifications are on,
+the rules file's contents, the release container) when it starts, and keeps them.
+A case already in flight when you change an app setting or the rules file keeps
+the old values, and a case picked up before the app's workers load the new
+setting also starts with the old ones. After changing a setting, stop and start
+the app, then check the input snapshot of a new case: read its Durable instance
+with `showInput=true` (see
+[find stuck or failed documents](operations.md#find-stuck-or-failed-documents))
+and look at `review` and `settings` in `input`. The human review guide describes
+this for [Entra settings](humanReview.md#entra-identity-and-roles).
+
 ### A document did not produce output
 
 See [find stuck or failed documents](operations.md#find-stuck-or-failed-documents).

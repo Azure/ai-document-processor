@@ -81,9 +81,11 @@ foreach ($name in 'prompts.yaml', 'review.yaml') {
 ```
 
 On the selected installation's data-plane runner, set `AZURE_STORAGE_ACCOUNT`
-and `REVIEW_URL` as shown above, and supply either `FUNCTION_KEY` or an Entra
-access token with the approver role in `REVIEW_ACCESS_TOKEN` (see
+and `REVIEW_URL` as shown above, and supply either `FUNCTION_KEY` (key mode) or an
+Entra access token with the approver role in `REVIEW_ACCESS_TOKEN` (Entra mode; see
 [an approver token without a browser](#test-only-an-approver-token-without-a-browser)).
+In Entra mode the function key alone gets HTTP 401 from the review API, so the
+check fails with only `FUNCTION_KEY` set; set the token instead.
 Run the check before other documents are waiting for review: it reads only the
 first 100 waiting cases. From the root of the deployed checkout, run this
 PowerShell 7.4 example.
@@ -779,9 +781,29 @@ comments. Filenames can themselves be sensitive, so choose the receiver accordin
 the final timeout wins over another reminder. Evaluation never calls this activity.
 
 For private networking, reviewers must reach the app through the customer's
-approved network path. Allow the chosen webhook destination through outbound
-controls. A public Power Automate flow cannot directly call a private app;
-use a network-integrated Logic App or an appropriate API Management deployment.
+approved network path. A public Power Automate flow cannot directly call a private
+app; use a network-integrated Logic App or an appropriate API Management deployment.
+
+Notifications go the other way, out from the app, so the receiver does not have to
+be private. A public HTTPS receiver works when the virtual network's egress allows
+the app to reach it; whether it does depends on your network's outbound rules (for
+example a firewall, a NAT gateway or default outbound access). Allow the receiver's
+address through those controls. The address is a secret reference, and on a
+private installation the template's Key Vault (`KEY_VAULT_NAME`) has no public
+access: write the secret from a runner in the virtual network, as an identity
+with secret write access (the template gives the deploying identity Key Vault
+Administrator on that vault):
+
+```powershell
+az keyvault secret set --vault-name $env:KEY_VAULT_NAME --name review-notify-url --file PATH_TO_FILE_WITH_URL --output none
+az keyvault secret show --vault-name $env:KEY_VAULT_NAME --name review-notify-url --query id -o tsv
+```
+
+Use the printed ID without its version (`https://<vault>.vault.azure.net/secrets/review-notify-url`)
+as `REVIEW_NOTIFY_SECRET_URI`, or as the `reviewNotifySecretUri` parameter in the
+ARM-first flow. A secret in another vault also works if the app can reach that
+vault over its network and the app's managed identity has Key Vault Secrets User
+on it.
 
 ## Teams recipe
 
