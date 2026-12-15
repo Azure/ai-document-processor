@@ -289,7 +289,8 @@ send it as `command_id` in the decision body. Reuse it with the same case,
 actor and decision body. A recorded replay returns its original command ID and
 sends no new event. Reusing the ID with a different actor or decision returns
 HTTP 409 once the first decision is recorded. Concurrent copies can reach the
-workflow, which counts the command once. A new decision uses a new ID.
+workflow, which handles the command once and ignores the copies; only one history
+entry carries that command ID. A new decision uses a new ID.
 
 Use `decision=reject` to reject. Include `corrected_output` for corrections; invalid
 model JSON requires a valid corrected object or list before approval. After Durable
@@ -362,8 +363,9 @@ interval. This Python Durable SDK does not expose a backoff coefficient. After
 exhaustion, the case records the failed step and waits for retry, cancel or the
 operator deadline. The record's `failure` holds `step`, `attempts` and `error`;
 `error` is one line of at most 300 characters with the exception type and message,
-for example `KeyError: 'self'`, with file paths replaced by `<path>` and no stack
-trace. The full exception is in the function app's logs for the failed activity. Retry repeats only that step, preserving earlier activity
+for example `Activity function 'runDocIntel' failed: HttpResponseError: (InvalidRequest) Invalid request. Inner error: (InvalidContent) The file is corrupted or format is unsupported. ...`,
+with the service's inner error code and message when it gives one, file paths
+replaced by `<path>` and no stack trace. The full exception is in the function app's logs for the failed activity. Retry repeats only that step, preserving earlier activity
 results. The release activity never creates a missing container. Its stable blob
 path and overwrite semantics make a repeated release idempotent.
 
