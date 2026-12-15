@@ -100,6 +100,9 @@ def run(args):
             if not args.corrected:
                 raise ValueError('--corrected must name the complete corrected JSON output')
             body['corrected_output'] = json.loads(args.corrected.read_text(encoding='utf-8'))
+        elif before.get('content_fingerprint'):
+            # A plain approval names the content this check read, as API clients should.
+            body['based_on'] = before['content_fingerprint']
         if args.check == 'retry':
             if before.get('failed_step') != 'releaseReview' or not args.repair_container:
                 raise ValueError('Retry check needs a releaseReview fault and --repair-container')

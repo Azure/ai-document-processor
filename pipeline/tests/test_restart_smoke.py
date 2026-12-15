@@ -30,7 +30,8 @@ def test_restart_lost_response_uses_only_same_case_reads(monkeypatch, tmp_path, 
             raise requests.ReadTimeout('response lost')
         if not state['running']:
             return SimpleNamespace(status_code=403, json=lambda: {})
-        record = {'id': 'case', 'status': 'awaiting_review', 'approvals': [], 'history': []}
+        record = {'id': 'case', 'status': 'awaiting_review', 'approvals': [], 'history': [],
+                  'content_fingerprint': '0123456789abcdef'}
         if submitted:
             reads_after_submit.append(url)
             if len(reads_after_submit) == 1:
@@ -71,6 +72,7 @@ def test_restart_lost_response_uses_only_same_case_reads(monkeypatch, tmp_path, 
     report = json.loads(args.report.read_text())
     entry = report['commands'][-1]
     assert restarts == ['stop', 'start'] and len(submitted) == 1
+    assert submitted[0]['based_on'] == '0123456789abcdef'
     assert report['stop_observed_utc']
     assert [url for method, url in calls if method == 'POST'] == ['https://example.invalid/api/reviews/case/decision']
     assert reads_after_submit == ['https://example.invalid/api/reviews/case'] * 2

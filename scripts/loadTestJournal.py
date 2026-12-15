@@ -218,6 +218,8 @@ class Journal:
             return
         if entry.get('http_status') not in (None, 409):
             raise RuntimeError('Prior approval returned HTTP ' + str(entry['http_status']))
+        # Cases come from the listing, which has no content_fingerprint, so no based_on is
+        # sent; the API stamps the content on offer, and these cases are never corrected.
         body = {'decision': 'approve', 'actor': 'synthetic-load-reviewer'}
         if 'requested_command_id' in entry:
             body['command_id'] = entry['requested_command_id']

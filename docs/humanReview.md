@@ -295,8 +295,6 @@ downloads only the blob recorded for that case, with no SAS URL or arbitrary pat
 parameter. The current Python response binding buffers the download and rejects
 documents larger than 50MB with HTTP 413; it is not a streaming response.
 
-After setting `CASE_ID` to a returned case ID:
-
 An approval without `corrected_output` is checked against the content it is
 based on. Send the `content_fingerprint` you displayed as `based_on`, as the review
 page does: the approval then counts only for exactly that content. API clients
@@ -311,14 +309,20 @@ hexadecimal characters of a `content_fingerprint` (otherwise HTTP 400). Events
 raised directly through the Durable management API carry no `based_on` and are
 counted as before.
 
+After setting `CASE_ID` to a returned case ID, read the case, check its content,
+and approve with its `content_fingerprint`:
+
 ```powershell
-$body = @{ decision = 'approve'; actor = 'demo-reviewer'; comment = 'Checked against the document' } | ConvertTo-Json
+$case = Invoke-RestMethod "$env:REVIEW_URL/reviews/$env:CASE_ID" -Headers $headers -TimeoutSec 30
+$body = @{ decision = 'approve'; actor = 'demo-reviewer'; comment = 'Checked against the document'; based_on = $case.content_fingerprint } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "$env:REVIEW_URL/reviews/$env:CASE_ID/decision" -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 30
 ```
 
 ```sh
+fingerprint=$(curl -sS -H "x-functions-key: $FUNCTION_KEY" "$REVIEW_URL/reviews/$CASE_ID" \
+  | python -c 'import json, sys; print(json.load(sys.stdin)["content_fingerprint"])')
 curl -sS -X POST -H "x-functions-key: $FUNCTION_KEY" -H 'Content-Type: application/json' \
-  -d '{"decision":"approve","actor":"demo-reviewer","comment":"Checked against the document"}' \
+  -d "{\"decision\":\"approve\",\"actor\":\"demo-reviewer\",\"comment\":\"Checked against the document\",\"based_on\":\"$fingerprint\"}" \
   "$REVIEW_URL/reviews/$CASE_ID/decision"
 ```
 
