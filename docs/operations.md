@@ -143,19 +143,43 @@ $status.historyEvents | Select-Object -Last 20 EventType, Name, FunctionName, Ti
 curl -sS -H "x-functions-key: $hubKey" "$root/$caseId?showHistory=true&showHistoryOutput=false"
 ```
 
-- `Running`, but your command never appears in the case history and the function
-  app logs show `Orchestrator function 'process_blob' failed` for this instance
-  (Application Insights `exceptions` and `traces`): the orchestrator fails each
-  time it runs. The status stays `Running` and every later command fails the same
-  way. Hundreds of
-  `TimerCreated` events with almost the same timestamp are the signature of the
-  concurrent-command failure fixed in this release; instances broken by it before
-  the upgrade remain broken.
-- `Failed`: the orchestration ended with an error and will not continue.
-- `Running` and waiting (the last events are timers or a completed `updateReview`)
-  is normal: the case waits for a decision, retry or its deadline.
+Compare `customStatus.revision` with the `revision` of the record
+(`GET /api/reviews/{id}`); the orchestration sets the custom status just before it
+writes the record.
 
-To end a broken instance, terminate it:
+- `Running`, the last events are timers or a completed `updateReview`, and the two
+  revisions match: the case is waiting for a decision, retry or its deadline. This
+  is normal.
+- `Running`, `customStatus.revision` ahead of the record's and no new history
+  events for minutes: the case is stalled. A stall shows no failure anywhere: no
+  exception, no failed function, often only an `ExternalEventDropped` line for the
+  instance in the function app log. A record left at `processing` with the output
+  already in the release container is the same stall after the release step.
+  Versions before this release stalled this way when a second command arrived while
+  a write or the release ran, and every case that needs two approvals stalled at
+  the first approval. The upgrade does not restart such an instance; end it as
+  below.
+- `Running`, but your command never appears in the case history and the
+  orchestrator fails each time it runs: every later command fails the same way.
+  Hundreds of `TimerCreated` events with almost the same timestamp are the
+  signature of an earlier concurrent-command failure; instances broken by it
+  before the upgrade remain broken. End them as below.
+- `Failed`: the orchestration ended with an error and will not continue.
+
+To see what the function app logged for one case, run this in Application
+Insights **Logs**. Durable lines start with the instance ID, for example
+`<case-id>: Function 'process_blob (Orchestrator)' failed`:
+
+```kusto
+let caseId = '<case-id>';
+union traces, exceptions
+| where timestamp > ago(7d)
+| where message has caseId or outerMessage has caseId
+| project timestamp, itemType, severityLevel, message = coalesce(message, outerMessage)
+| order by timestamp asc
+```
+
+To end a stalled or broken instance, terminate it:
 
 ```powershell
 Invoke-RestMethod -Method Post "$root/$($caseId)/terminate?reason=broken" -Headers @{ 'x-functions-key' = $hubKey }
@@ -166,17 +190,73 @@ curl -sS -X POST -H "x-functions-key: $hubKey" "$root/$caseId/terminate?reason=b
 ```
 
 HTTP 202 accepts the request; read the status again until it is `Terminated`. HTTP
-410 means the instance had already completed or failed.
+410 means the instance had already completed, failed or been terminated.
 
 Termination stops the orchestration only. The orchestration is the only writer of
 review records, so the record keeps its last status, approvals and history (for
 example `awaiting_review` with one approval), and nothing is released to `gold`
-unless the release had already completed. Commands to the case then return 409.
-The open-case check (`scripts/checkOpenReviews.py`) still counts the record as open.
+unless the release had already completed. The API still reads the record as an
+open case, but accepts no command: decisions, retries and cancels return 409 with
+`The case is no longer running; the command was not applied`, or with the error of
+an earlier check, such as `This identity has already approved this case`. The
+open-case check (`scripts/checkOpenReviews.py`) still counts the case.
+
+Close the record by hand. Decide its final status first:
+
+- `completed` if the release step finished: the history shows `releaseReview`
+  as `TaskCompleted` (read it with `showHistoryOutput=true`), its output names the
+  container and path, and that blob exists with metadata `case_id` equal to the
+  case ID. Set `gold_container` and `gold_path` from that output.
+- `cancelled` otherwise. Nothing was released.
+
 To process the document again, upload it to `bronze` again, which starts a new
-case. If the old record must stop counting as open, someone with data access to
-the Cosmos DB `reviews` container has to remove it or change its status; keep a
-copy for audit. The application has no API for this.
+case.
+
+Changing a record needs a Cosmos DB data-plane role on the account, such as
+**Cosmos DB Built-in Data Contributor** (role ID
+`00000000-0000-0000-0000-000000000002`). The identity that ran `azd provision`
+already has it. Grant it to another operator with:
+
+```sh
+az cosmosdb sql role assignment create -g <group> -a <cosmos-account> \
+  --role-definition-id 00000000-0000-0000-0000-000000000002 \
+  --principal-id <operator-object-id> --scope "/"
+```
+
+Then run the script below from a machine that can reach the account (on a
+private installation, the jump VM), signed in with `az login` as that identity,
+with the `azure-cosmos` and `azure-identity` packages installed (both are in
+`pipeline/requirements.txt`). Save it as `close_case.py`. Set the environment
+variables `COSMOS_DB_URI` and `COSMOS_DB_DATABASE_NAME` to the function app
+settings of the same names, `CASE_ID` to the case, `STATUS` to `completed` or
+`cancelled`, and for `completed` also `GOLD_CONTAINER` and `GOLD_PATH`, then run
+`python close_case.py`. It saves a copy of the record for audit as
+`<case-id>.before.json`, then writes the closing entry:
+
+```python
+import datetime, json, os
+from azure.cosmos import CosmosClient
+from azure.identity import AzureCliCredential
+reviews = (CosmosClient(os.environ['COSMOS_DB_URI'], AzureCliCredential())
+           .get_database_client(os.environ['COSMOS_DB_DATABASE_NAME']).get_container_client('reviews'))
+case_id, status = os.environ['CASE_ID'], os.environ['STATUS']
+assert status in ('completed', 'cancelled')
+record = reviews.read_item(case_id, partition_key=case_id)
+with open(f'{case_id}.before.json', 'w') as copy:
+    json.dump(record, copy, indent=2)
+now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+record.update(status=status, updated=now, revision=record['revision'] + 1, reason='instance_terminated')
+if status == 'completed':
+    record.update(gold_container=os.environ['GOLD_CONTAINER'], gold_path=os.environ['GOLD_PATH'])
+record['history'].append({'event': status, 'utc': now, 'actor': 'operator', 'comment': 'Closed after the instance was terminated'})
+reviews.replace_item(case_id, record)
+print(status, record['revision'])
+```
+
+`GET /api/reviews/{id}` then shows the final status, commands return the
+ended-case 409, and the open-case check no longer counts the case. Deleting the
+record with `reviews.delete_item(case_id, partition_key=case_id)` also stops it
+counting, but removes it from the review API and exports; keep the saved copy.
 
 ## Rotate keys
 

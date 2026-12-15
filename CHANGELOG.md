@@ -196,6 +196,21 @@ Human review:
   ended case returns 409 with `This case has ended`. Cases broken by the earlier
   behaviour stay broken after upgrading; end them as described in
   [operations](docs/operations.md#a-stuck-or-broken-case).
+- Cases that need two approvals no longer stall at the first approval, and a
+  command arriving while an approval is written or the output is released no
+  longer leaves the case `Running` with its record at `processing` after the
+  release. The Functions host awaits an orchestration's actions in order, and a
+  repeated wait could hand it an action only a command could complete; the case
+  then stopped with no error, often with only an `ExternalEventDropped` log line.
+  Every repeated wait now carries a timer that is cancelled when the wait returns,
+  reminder timers last only for one wait, so commands no longer postpone reminders
+  or expiry, and activities on the review path are retried by the orchestration,
+  so commands can arrive between attempts. Cases stalled before upgrading stay
+  stalled; [operations](docs/operations.md#a-stuck-or-broken-case) describes how
+  to recognise them, terminate them and close their records.
+- The documentation states that `approvals_required` accepts only `1` or `2`, and
+  that a missing or invalid rules file sends every result to review under fallback
+  rules that release on one approval, with nothing logged.
 
 - The guides describe returning from Entra mode to key mode, which needs App
   Service Authentication turned off by hand, and that with an empty
