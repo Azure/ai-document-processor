@@ -24,8 +24,10 @@ open review cases; see [operations](docs/operations.md#upgrade). Then:
 - **Private installations.** Network-isolated deployments must set
   `BLOB_TRIGGER_SOURCE` to a polling source: `LogsAndContainerScan` on Dedicated or
   `PrivateTimerScan` on Flex Consumption. The preprovision hook refuses the default
-  `EventGrid` source when `AZURE_NETWORK_ISOLATION=true`. Run provisioning from a
-  machine in the virtual network. If the installation has a jump VM, set
+  `EventGrid` source when `AZURE_NETWORK_ISOLATION=true`. An installation
+  provisioned with azd runs provisioning from a machine in the virtual network; an
+  ARM-first installation provisions from outside it and runs the handoff on the
+  jump VM (next item). If the installation has a jump VM, set
   `VM_SOURCE_REPOSITORY` and `VM_SOURCE_COMMIT` to your published fork and a full
   40-character commit before provisioning again. A polling source also starts work
   for blobs already in `bronze`. See [private networking](docs/privateNetworking.md).

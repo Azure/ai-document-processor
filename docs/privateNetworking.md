@@ -402,7 +402,8 @@ and `C:\adp\handoff.log` on the VM holds the full output. Because the launcher
 runs under Windows PowerShell 5.1, the log also shows anything `pwsh` wrote to
 standard error wrapped as `NativeCommandError` entries (for example
 `pwsh.exe : fatal: ...`); these wrappers are not failures in themselves, and the
-exit code is the thing to trust.
+exit code is the thing to trust. Error output from `pwsh` can also leave ANSI
+colour codes in the log.
 
 To pass a secret or token to a run command, use `--protected-parameters` rather
 than the script text: protected values are not returned when the run command is
@@ -478,7 +479,24 @@ separate vault that the function app can reach over its network, give the app's
 managed identity Key Vault Secrets User on that vault, write the secret there, set
 its versionless URI as `reviewNotifySecretUri` in the parameter file and rerun the
 deployment. The app must also be able to reach the receiver through the virtual
-network's outbound rules. See
+network's outbound rules.
+
+The role assignment must have taken effect before the app reads the reference. In
+one test run the reference stayed unresolved after the setting was applied (the
+cause was not established), so check its status once the deployment finishes:
+
+```powershell
+$appId = az functionapp show -g $env:AZURE_RESOURCE_GROUP -n <function-app> --query id -o tsv
+az rest --method get --url "https://management.azure.com$appId/config/configreferences/appsettings?api-version=2022-03-01" --query "value[?ends_with(id, '/REVIEW_NOTIFY_URL')].properties.status" -o tsv
+```
+
+`Resolved` means the app has the address. Any other status (for example
+`AccessToKeyVaultDenied`) means it does not: restart the app with
+`az functionapp restart -g <resource-group> -n <function-app>` once the role
+assignment is in place, then check again.
+The portal shows the same status under the app's **Environment variables**. While
+the reference is unresolved no notifications are sent; each attempt is recorded in
+the case history as `notification_failed`, and cases are otherwise unaffected. See
 [notifications in human review](humanReview.md#optional-page-and-notifications) for
 the full guidance.
 

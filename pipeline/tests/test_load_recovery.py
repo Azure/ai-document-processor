@@ -416,6 +416,45 @@ def test_count_option_sets_the_reserved_documents_and_resume_reads_it(tmp_path, 
         reviewLoadTest.run(load_args(tmp_path, count=3, resume=True))
 
 
+def test_resumed_run_that_completes_moves_the_interrupted_error(tmp_path, monkeypatch):
+    store = Mock()
+    store.get_blob_client.return_value.download_blob.return_value.readall.return_value = (
+        b"review: {mode: always, approvals_required: 1}")
+    api = SimpleNamespace(deadline=reviewLoadTest.time.monotonic() + 60, session=Mock())
+    monkeypatch.setattr(reviewLoadTest, "clients", lambda args: (api, store))
+    monkeypatch.setattr(reviewLoadTest, "azure", lambda *args: [
+        {"name": "BUILD_COMMIT", "value": "abc"}, {"name": "HUMAN_REVIEW_ENABLED", "value": "true"}])
+    records = []
+    def upload(journal, storage, index, name):
+        identifier = recovery.case_id(name, str(index))
+        journal.report["uploads"][name] = {"etag": str(index), "case_id": identifier}
+        if all(record["id"] != identifier for record in records):
+            records.append({"id": identifier, "document_name": name, "status": "awaiting_review"})
+    monkeypatch.setattr(recovery.Journal, "upload", upload)
+    monkeypatch.setattr(reviewLoadTest, "run_records", lambda api, prefix: records)
+    assert reviewLoadTest.run(load_args(tmp_path, count=2)) == 0
+    interrupted = json.loads((tmp_path / "load.json").read_text())
+    interrupted.update(state="incomplete", error="TimeoutError: Approval segment deadline elapsed",
+                       errors=[{"utc": "t", "error": "TimeoutError: Approval segment deadline elapsed"}])
+    (tmp_path / "load.json").write_text(json.dumps(interrupted))
+
+    def approve(journal, client, record):
+        record["status"] = "completed"
+    monkeypatch.setattr(recovery.Journal, "approve", approve)
+    monkeypatch.setattr(reviewLoadTest, "ReviewClient", lambda url, remaining: SimpleNamespace(session=Mock()))
+    monkeypatch.setattr(recovery.Journal, "recorded_decisions", lambda journal, completed: len(completed))
+    store.get_container_client.return_value.list_blobs.return_value = [
+        SimpleNamespace(name=record["document_name"], metadata={"case_id": record["id"]}, etag="e")
+        for record in records]
+    resumed = load_args(tmp_path, count=None, resume=True)
+    resumed.until_waiting = False
+    assert reviewLoadTest.run(resumed) == 0
+    saved = json.loads((tmp_path / "load.json").read_text())
+    assert saved["state"] == "complete" and "error" not in saved
+    assert saved["previous_error"] == "TimeoutError: Approval segment deadline elapsed"
+    assert len(saved["errors"]) == 1
+
+
 @pytest.mark.parametrize("count", [0, -1, reviewLoadTest.MAX_COUNT + 1])
 def test_count_option_is_bounded(tmp_path, count):
     with pytest.raises(ValueError, match='Document count'):

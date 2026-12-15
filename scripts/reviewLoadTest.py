@@ -195,6 +195,9 @@ def run_locked(args):
         if len(blobs) != count or set(released) != set(report['case_ids']) or len(set(released)) != count:
             raise RuntimeError(f'Gold count or case ID coverage differs from the {count} submitted documents')
         journal.receipt('gold-list', blobs=[{'name': blob.name, 'metadata': blob.metadata, 'etag': blob.etag} for blob in blobs])
+        if 'error' in report:
+            # An interrupted segment's error stays in 'errors'; it no longer describes the run.
+            report['previous_error'] = report.pop('error')
         report.update(state='complete', gold_count=len(blobs), seconds_to_approve_all=elapsed(report['approval_started_utc']),
                       total_seconds=elapsed(report['utc']), finished_utc=utc(), **journal.approval_counts())
         # API records cannot reveal a failed write before the first record. Collect Durable histories separately.

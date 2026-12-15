@@ -305,7 +305,9 @@ have fetched. If the content no longer matches when the approval is handled, it
 is recorded as `decision_not_applied` with `content_changed` and does not count:
 read the case again and approve what it now shows. An approval with `corrected_output`
 proposes that content and needs no `based_on`. `based_on` must be the 16
-hexadecimal characters of a `content_fingerprint` (otherwise HTTP 400). Events
+lowercase hexadecimal characters of a `content_fingerprint`, sent back exactly as
+read; any other value, including the same characters in uppercase, returns
+HTTP 400. Events
 raised directly through the Durable management API carry no `based_on` and are
 counted as before.
 
