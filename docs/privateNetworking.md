@@ -46,9 +46,10 @@ azd deploy --no-prompt
 
 The password must be 6-72 characters and contain three of lower case, upper case,
 digits and symbols. It is stored only in the local, Git-ignored azd environment.
-`azd env config set` does not exist in azd 1.14.0, the version the jump VM's
-bootstrap installs: there it prints the `azd env` help and exits 0 without setting
-anything. Run it with a newer azd, not on the jump VM.
+This flow runs on your existing runner, not on a jump VM, and needs an azd that
+has `azd env config set`. That command does not exist in azd 1.14.0, the version
+the jump VM's bootstrap installs: there it prints the `azd env` help and exits 0
+without setting anything.
 
 For private Flex, use `FlexConsumption` and `PrivateTimerScan` in place of
 `Dedicated` and `LogsAndContainerScan` in the provisioning steps. Use SKU
@@ -158,12 +159,12 @@ placeholders with your existing resource group, location and identity details.
 }
 ```
 
-For private Flex Consumption, change these values in the same file (Flex needs SKU
-`FC1`; see the quota notes above):
+For private Flex Consumption, change these values in the same file. The template
+always uses SKU `FC1` for Flex and ignores `functionAppSKU` (see the quota notes
+above for FC1):
 
 ```json
     "functionAppHostPlan": {"value": "FlexConsumption"},
-    "functionAppSKU": {"value": "FC1"},
     "blobTriggerSource": {"value": "PrivateTimerScan"},
 ```
 
@@ -233,9 +234,9 @@ and typed in the parameter file: write `true`, `false` and numbers without quote
 The `AOAI_REUSE` group of variables (`*_REUSE`, `*_NAME`, `*_RESOURCE_GROUP_NAME`)
 maps to fields of the single `azureReuseConfig` object; see
 `infra/main.parameters.json` for the field names. `vmUserInitialPassword` has no
-variable: azd prompts for it or reads `azd env config set
-infra.parameters.vmUserInitialPassword`; in the ARM flow it is the Key Vault
-reference above. `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
+variable: in the azd flow, on the machine that runs `azd provision`, azd prompts
+for it or reads `azd env config set infra.parameters.vmUserInitialPassword`; in the
+ARM flow it is the Key Vault reference above, and nothing on the jump VM sets it. `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
 `AZURE_RESOURCE_GROUP`, `EVAL_ON_DEPLOY`, `EVAL_TIERS` and
 `BRONZE_EVENT_SUBSCRIPTION_NAME` are read by the hooks, not the template; set them
 in the azd environment on the VM.
@@ -289,41 +290,52 @@ development requirements in the Python environment selected by `PYTHON`.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-python -m venv .venv
+# Stop on the first native command that fails; this does not rely on
+# $PSNativeCommandUseErrorActionPreference.
+function Invoke-Checked([string]$What, [scriptblock]$Command) {
+  $result = & $Command
+  if ($LASTEXITCODE -ne 0) { throw "$What failed with exit code $LASTEXITCODE" }
+  return $result
+}
+Invoke-Checked 'Creating the Python environment' { python -m venv .venv }
 $env:PYTHON = (Resolve-Path .venv/Scripts/python.exe).Path
-& $env:PYTHON -m pip install -r pipeline/requirements-dev.txt
-if ($LASTEXITCODE -ne 0) { throw 'Deployment dependencies failed to install' }
-az login --identity --client-id $env:TEST_VM_MANAGED_IDENTITY_CLIENT_ID --output none
-az account set --subscription $env:AZURE_SUBSCRIPTION_ID
-azd auth login --managed-identity --client-id $env:TEST_VM_MANAGED_IDENTITY_CLIENT_ID --tenant-id $env:AZURE_TENANT_ID --no-prompt
-$environments = azd env list --output json --no-prompt | ConvertFrom-Json
+Invoke-Checked 'Installing deployment dependencies' { & $env:PYTHON -m pip install -r pipeline/requirements-dev.txt }
+Invoke-Checked 'az login' { az login --identity --client-id $env:TEST_VM_MANAGED_IDENTITY_CLIENT_ID --output none }
+Invoke-Checked 'az account set' { az account set --subscription $env:AZURE_SUBSCRIPTION_ID }
+Invoke-Checked 'azd auth login' { azd auth login --managed-identity --client-id $env:TEST_VM_MANAGED_IDENTITY_CLIENT_ID --tenant-id $env:AZURE_TENANT_ID --no-prompt }
+$environments = (Invoke-Checked 'azd env list' { azd env list --output json --no-prompt }) -join "`n" | ConvertFrom-Json
 $matchingEnvironments = @($environments | Where-Object { $_.Name -ceq $env:AZURE_ENV_NAME })
 if ($matchingEnvironments.Count -gt 1) { throw 'Duplicate environment names' }
 if ($matchingEnvironments.Count -eq 1) {
-  azd env select $env:AZURE_ENV_NAME --no-prompt
+  Invoke-Checked 'azd env select' { azd env select $env:AZURE_ENV_NAME --no-prompt }
 } else {
-  azd init --environment $env:AZURE_ENV_NAME --no-prompt
+  Invoke-Checked 'azd init' { azd init --environment $env:AZURE_ENV_NAME --no-prompt }
 }
-if ((azd env get-value AZURE_ENV_NAME --environment $env:AZURE_ENV_NAME --no-prompt).Trim() -cne $env:AZURE_ENV_NAME) { throw 'Selected environment differs' }
-$outputs = az deployment group show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $env:AZURE_ENV_NAME --query properties.outputs --output json --only-show-errors | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0 -or -not $outputs.PROCESSING_FUNCTION_APP_NAME.value) { throw 'Deployment outputs are missing' }
+$selected = Invoke-Checked 'azd env get-value' { azd env get-value AZURE_ENV_NAME --environment $env:AZURE_ENV_NAME --no-prompt }
+if (([string]$selected).Trim() -cne $env:AZURE_ENV_NAME) { throw 'Selected environment differs' }
+$outputs = (Invoke-Checked 'Reading deployment outputs' { az deployment group show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $env:AZURE_ENV_NAME --query properties.outputs --output json --only-show-errors }) -join "`n" | ConvertFrom-Json
+if (-not $outputs.PROCESSING_FUNCTION_APP_NAME.value) { throw 'Deployment outputs are missing' }
 foreach ($output in $outputs.PSObject.Properties) {
-  azd env set ($output.Name.ToUpperInvariant()) ([string]$output.Value.value) --environment $env:AZURE_ENV_NAME --no-prompt
-  if ($LASTEXITCODE -ne 0) { throw 'Could not import deployment output' }
+  Invoke-Checked "Importing $($output.Name)" { azd env set ($output.Name.ToUpperInvariant()) ([string]$output.Value.value) --environment $env:AZURE_ENV_NAME --no-prompt }
 }
-azd env set AZURE_TENANT_ID $env:AZURE_TENANT_ID --environment $env:AZURE_ENV_NAME --no-prompt
-azd env set AZURE_SUBSCRIPTION_ID $env:AZURE_SUBSCRIPTION_ID --environment $env:AZURE_ENV_NAME --no-prompt
-azd env set AZURE_RESOURCE_GROUP $env:AZURE_RESOURCE_GROUP --environment $env:AZURE_ENV_NAME --no-prompt
-azd env set AZURE_NETWORK_ISOLATION true --environment $env:AZURE_ENV_NAME --no-prompt
+foreach ($name in 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'AZURE_RESOURCE_GROUP') {
+  Invoke-Checked "Setting $name" { azd env set $name ([Environment]::GetEnvironmentVariable($name)) --environment $env:AZURE_ENV_NAME --no-prompt }
+}
+Invoke-Checked 'Setting AZURE_NETWORK_ISOLATION' { azd env set AZURE_NETWORK_ISOLATION true --environment $env:AZURE_ENV_NAME --no-prompt }
 $appName = $outputs.PROCESSING_FUNCTION_APP_NAME.value
-$ingestion = az functionapp config appsettings list -g $env:AZURE_RESOURCE_GROUP -n $appName --query "[?name=='FUNCTION_APP_HOST_PLAN' || name=='BLOB_TRIGGER_SOURCE'].{name:name,value:value}" -o json | ConvertFrom-Json
-if ($ingestion.Count -ne 2) { throw 'Private ingestion settings unavailable' }
-foreach ($setting in $ingestion) { azd env set $setting.name $setting.value --environment $env:AZURE_ENV_NAME --no-prompt }
-azd hooks run postprovision --environment $env:AZURE_ENV_NAME --no-prompt
-if ($LASTEXITCODE -ne 0) { throw 'Private initialization failed; do not deploy' }
-azd deploy --environment $env:AZURE_ENV_NAME --no-prompt
+$ingestion = (Invoke-Checked 'Reading ingestion settings' { az functionapp config appsettings list -g $env:AZURE_RESOURCE_GROUP -n $appName --query "[?name=='FUNCTION_APP_HOST_PLAN' || name=='BLOB_TRIGGER_SOURCE'].{name:name,value:value}" -o json }) -join "`n" | ConvertFrom-Json
+if (@($ingestion).Count -ne 2) { throw 'Private ingestion settings unavailable' }
+foreach ($setting in $ingestion) {
+  Invoke-Checked "Setting $($setting.name)" { azd env set $setting.name $setting.value --environment $env:AZURE_ENV_NAME --no-prompt }
+}
+Invoke-Checked 'Private initialization (postprovision hook); do not deploy' { azd hooks run postprovision --environment $env:AZURE_ENV_NAME --no-prompt }
+Invoke-Checked 'azd deploy' { azd deploy --environment $env:AZURE_ENV_NAME --no-prompt }
 ```
+
+Each native command's exit code is checked, so a failed step, `azd deploy`
+included, ends the block with an error and a non-zero exit code. The block is
+written for PowerShell 7.4 (`pwsh`); run it there, including from a run command
+(next section).
 
 The loop refreshes local values from the exact ARM deployment, including the app
 selected for azd deployment. It does not copy credentials or the private parameter
@@ -354,10 +366,48 @@ steps such as dependency installation, `azd hooks run postprovision` and
 on the call and is limited to 90 minutes. Put `Set-Location
 C:\github\ai-document-processor` and the environment values at the top of each
 script, because each run starts a new process. Do not put secrets in the script:
-it is stored on the VM resource. Run commands use Windows PowerShell 5.1, not
-`pwsh`; start `pwsh -File` from the script for steps that need PowerShell 7. The
-instance view keeps only the last several kilobytes of output, cut at the start,
-so write a log file on the VM and read its tail in a later run command.
+it is stored on the VM resource. The instance view keeps only the last several
+kilobytes of output, cut at the start, so write a log file on the VM and read its
+tail in a later run command.
+
+Run commands use Windows PowerShell 5.1, not `pwsh`. Under 5.1
+`$PSNativeCommandUseErrorActionPreference` has no effect, and `Start-Transcript`
+does not record the output of native commands such as `az` and `azd`. So do not
+run the handoff block directly as the run-command script: build a short 5.1
+launcher that writes it to the VM, runs it under `pwsh`, redirects all of its
+output to a log with `*>`, and exits with its exit code. With the handoff commands
+(environment values, `Set-Location C:\github\ai-document-processor` and the block
+above) in a local `handoff.ps1`:
+
+```powershell
+$handoff = Get-Content -Raw -LiteralPath handoff.ps1
+if ($handoff -match "(?m)^'@") { throw "handoff.ps1 must not contain a line starting with '@" }
+$launcher = @(
+  "New-Item -ItemType Directory -Force -Path C:\adp | Out-Null"
+  "Set-Content -LiteralPath C:\adp\handoff.ps1 -Encoding UTF8 -Value @'"
+  $handoff
+  "'@"
+  "& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\adp\handoff.ps1 *> C:\adp\handoff.log"
+  "`$code = `$LASTEXITCODE"
+  "Get-Content -LiteralPath C:\adp\handoff.log -Tail 40"
+  "exit `$code"
+) -join "`r`n"
+Set-Content -LiteralPath launcher.ps1 -Value $launcher -Encoding UTF8
+```
+
+A failed step then shows as a non-zero exit code in the run command's result,
+and `C:\adp\handoff.log` on the VM holds the full output.
+
+To pass a secret or token to a run command, use `--protected-parameters` rather
+than the script text: protected values are not returned when the run command is
+read back. Each `name=value` becomes a named script parameter, so the launcher
+declares it with `param([string]$ReviewToken)` on its first line and passes it on
+(for example `$env:REVIEW_ACCESS_TOKEN = $ReviewToken` before starting `pwsh`).
+The value is still visible on your own command line and in its history:
+
+```powershell
+az vm run-command create -g $env:AZURE_RESOURCE_GROUP --vm-name $vm --location $vmLocation --name adp-token --script '@launcher.ps1' --protected-parameters "ReviewToken=$token" --async-execution true --output none
+```
 
 Pass the VM's own region with `--location`: when it differs from the resource
 group's, `az vm run-command create` fails with `NotFound` without it.
@@ -366,7 +416,7 @@ group's, `az vm run-command create` fails with `NotFound` without it.
 $ErrorActionPreference = 'Stop'
 $vm = az vm list -g $env:AZURE_RESOURCE_GROUP --query "[0].name" -o tsv
 $vmLocation = az vm show -g $env:AZURE_RESOURCE_GROUP -n $vm --query location -o tsv
-az vm run-command create -g $env:AZURE_RESOURCE_GROUP --vm-name $vm --location $vmLocation --name adp-deploy --script '@handoff.ps1' --async-execution true --timeout-in-seconds 7200 --output none
+az vm run-command create -g $env:AZURE_RESOURCE_GROUP --vm-name $vm --location $vmLocation --name adp-deploy --script '@launcher.ps1' --async-execution true --timeout-in-seconds 7200 --output none
 if ($LASTEXITCODE -ne 0) { throw 'Run command was not created' }
 do {
     Start-Sleep -Seconds 30
@@ -378,8 +428,8 @@ az vm run-command delete -g $env:AZURE_RESOURCE_GROUP --vm-name $vm --name adp-d
 if ($view.executionState -ne 'Succeeded' -or $view.exitCode -ne 0) { throw "Run command ended $($view.executionState) with exit code $($view.exitCode)" }
 ```
 
-`handoff.ps1` is a local file holding the commands. A VM keeps at most 25 managed
-run commands; delete each one when finished.
+Create the run command after building `launcher.ps1` above. A VM keeps at most 25
+managed run commands; delete each one when finished.
 
 #### Upgrade
 
@@ -430,9 +480,14 @@ run it depends on browser sign-in:
 Then apply the values. In the ARM flow, add `reviewAuthClientId`, any
 `reviewAuthAllowedClientIds` and, for browser sign-in, `reviewAuthSecretUri` to the
 parameter file and run the same `az deployment group create` command again (see
-[Upgrade](#upgrade) for the command); do not run `azd provision`. Also set `REVIEW_AUTH_CLIENT_ID` in the VM's azd environment,
-because the token examples in the human review guide read it from there. With an existing private runner, run
-`azd provision`. Then stop and start the function app as described in
+[Upgrade](#upgrade) for the command); do not run `azd provision`. The deployment
+has no output for the review application ID, so the handoff's import does not set
+`REVIEW_AUTH_CLIENT_ID` on the VM. If you ran `setupReviewAuth.py` on the VM in the
+same azd environment, it is already set there; otherwise set it on the VM yourself,
+once, after the registration and before using the token examples in the human
+review guide, which read it from there:
+`azd env set REVIEW_AUTH_CLIENT_ID <application_id> --environment $env:AZURE_ENV_NAME --no-prompt`.
+Later handoff runs keep it. With an existing private runner, run `azd provision`. Then stop and start the function app as described in
 [human review](humanReview.md#entra-identity-and-roles).
 
 The VM bootstrap runs unattended as SYSTEM. It does not install GitHub Desktop,
@@ -480,9 +535,13 @@ named non-secret outputs and live ingestion settings; it does not rerun provisio
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
+function Invoke-Checked([string]$What, [scriptblock]$Command) {
+  $result = & $Command
+  if ($LASTEXITCODE -ne 0) { throw "$What failed with exit code $LASTEXITCODE" }
+  return $result
+}
 function Read-RecoveredOutput($deployment, $output) {
-  $result = az deployment group show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $deployment --query "{state:properties.provisioningState,value:properties.outputs.$output.value}" --output json --only-show-errors | ConvertFrom-Json
+  $result = (Invoke-Checked "Reading $deployment/$output" { az deployment group show --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $deployment --query "{state:properties.provisioningState,value:properties.outputs.$output.value}" --output json --only-show-errors }) -join "`n" | ConvertFrom-Json
   if ($result.state -ne 'Succeeded' -or -not $result.value) { throw "Required output unavailable: $deployment/$output" }
   return [string]$result.value
 }
@@ -500,15 +559,15 @@ $values = [ordered]@{
 }
 if ($values.PROCESSING_FUNCTION_APP_NAME -ne $env:PROCESSING_FUNCTION_APP_NAME) { throw 'Recovered app differs' }
 $values.FUNCTION_APP_NAME = $values.PROCESSING_FUNCTION_APP_NAME
-$settings = az functionapp config appsettings list --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $values.PROCESSING_FUNCTION_APP_NAME --query "[?name=='AZURE_NETWORK_ISOLATION' || name=='FUNCTION_APP_HOST_PLAN' || name=='BLOB_TRIGGER_SOURCE' || name=='DataStorage__accountName'].{name:name,value:value}" --output json --only-show-errors | ConvertFrom-Json
+$settings = (Invoke-Checked 'Reading live settings' { az functionapp config appsettings list --subscription $env:AZURE_SUBSCRIPTION_ID --resource-group $env:AZURE_RESOURCE_GROUP --name $values.PROCESSING_FUNCTION_APP_NAME --query "[?name=='AZURE_NETWORK_ISOLATION' || name=='FUNCTION_APP_HOST_PLAN' || name=='BLOB_TRIGGER_SOURCE' || name=='DataStorage__accountName'].{name:name,value:value}" --output json --only-show-errors }) -join "`n" | ConvertFrom-Json
 foreach ($setting in $settings) { $values[$setting.name] = $setting.value }
 if ($values.AZURE_NETWORK_ISOLATION -ne 'true' -or "$($values.FUNCTION_APP_HOST_PLAN)/$($values.BLOB_TRIGGER_SOURCE)" -notin ('Dedicated/LogsAndContainerScan','FlexConsumption/PrivateTimerScan') -or $values.DataStorage__accountName -ne $values.AZURE_STORAGE_ACCOUNT) { throw 'Live private ingestion settings differ' }
 $values.Remove('DataStorage__accountName')
 foreach ($entry in $values.GetEnumerator()) {
-  azd env set $entry.Key $entry.Value --environment $env:AZURE_ENV_NAME --no-prompt
+  Invoke-Checked "Setting $($entry.Key)" { azd env set $entry.Key $entry.Value --environment $env:AZURE_ENV_NAME --no-prompt }
 }
-azd hooks run postprovision --environment $env:AZURE_ENV_NAME --no-prompt
-azd deploy --environment $env:AZURE_ENV_NAME --no-prompt
+Invoke-Checked 'Private initialization (postprovision hook); do not deploy' { azd hooks run postprovision --environment $env:AZURE_ENV_NAME --no-prompt }
+Invoke-Checked 'azd deploy' { azd deploy --environment $env:AZURE_ENV_NAME --no-prompt }
 ```
 
 Keep `PYTHON` set to the pinned development environment and use the explicit
