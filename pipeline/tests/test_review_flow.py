@@ -439,3 +439,14 @@ def test_failure_summary_keeps_the_inner_error_within_the_bound():
                          ' Refer to documentation for the list of supported formats.')
     assert safe_error(HttpResponseError(message=AZURE_INNER_ERROR)).count('InvalidContent') == 1
 
+
+def test_failure_summary_from_the_failure_event_the_host_records():
+    # A TaskFailed event as recorded for a corrupt PDF; the SDK hands the orchestrator
+    # Exception(f'{Reason} \n {Details}').
+    from pathlib import Path
+    from pipelineUtils.review_flow import safe_error
+    event = json.loads((Path(__file__).parent / 'data' / 'task_failed_corrupt_document.json').read_text(encoding='utf-8'))
+    text = safe_error(Exception(f"{event['Reason']} \n {event['Details']}"))
+    assert text == ("Activity function 'runDocIntel' failed: HttpResponseError: (InvalidRequest) Invalid request."
+                    " Inner error: (InvalidContent) The file is corrupted or format is unsupported."
+                    " Refer to documentation for the list of supported formats.")
