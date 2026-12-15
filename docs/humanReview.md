@@ -195,7 +195,7 @@ The rules file has a top-level `review` mapping:
 | --- | --- | --- |
 | `mode` | `rules` | `rules` applies `when_any`; `always` sends every result to review; `never` releases every valid result (except the audit sample) |
 | `when_any` | empty | List of rules; a result is flagged when any rule matches |
-| `approvals_required` | `1` | `1` or `2`. Two approvals must come from different actors and concern the same content |
+| `approvals_required` | `1` | `1` or `2` only. Two approvals must come from different actors and concern the same content. Any other value makes the whole file invalid: see [invalid rules](#invalid-rules) |
 | `timeout_hours` | `72` | Time a flagged case waits for a decision before it expires |
 | `operator_wait_hours` | `168` | Time a failed step waits for retry or cancel before the case expires |
 | `remind_every_hours` | `24` | Reminder interval while waiting; capped at 24 |
@@ -212,9 +212,22 @@ Each rule in `when_any` has:
 - `approver_role` (optional): an extra Entra role, such as `Review.Finance`, that
   every approver of a case flagged by this rule must hold.
 
-Waits accept positive decimals. Invalid JSON, unreadable values and an unavailable
-or malformed rules file always require human review. Key mode does not prove two
-identities.
+Waits accept positive decimals. Invalid model JSON and unreadable values always
+require human review. Key mode does not prove two identities.
+
+#### Invalid rules
+
+**A missing or invalid rules file does not stop the pipeline, and its cases
+release on one approval.** If the file cannot be read, is not valid YAML, or has
+any invalid value (for example `approvals_required: 3`, a wait that is not a
+positive number, an unknown `on_new_version`, or a `sample_percent` outside 0-100),
+every new result goes to review with the reason `rules_unavailable_or_invalid`
+under fixed fallback rules: one approval releases the case, no `approver_role`
+applies, `timeout_hours` is 72 and `operator_wait_hours` is 168. The record's
+`rules_version` is `unavailable`. Nothing is logged when the file is rejected: that
+reason on new cases is the only sign. After every change to the rules file, check
+the reasons of the next new case. Cases already open keep the rules they started
+with.
 
 ### Case statuses and reason codes
 
@@ -238,7 +251,7 @@ Each flagged case lists its `reasons`:
 | `empty_output` | The model returned an empty list |
 | `audit_sample` | Selected by `sample_percent` |
 | `always` | `mode: always` |
-| `rules_unavailable_or_invalid` | The rules file was missing or invalid when the case started |
+| `rules_unavailable_or_invalid` | The rules file was missing or invalid when the case started; one approval releases it (see [invalid rules](#invalid-rules)) |
 | `invalid_rules`, `invalid_review_mode`, `invalid_audit_sample` | The captured rules had an invalid `when_any`, `mode` or `sample_percent` |
 
 ## Using the review API
@@ -292,6 +305,20 @@ HTTP 409 once the first decision is recorded. Concurrent copies can reach the
 workflow, which handles the command once and ignores the copies; only one history
 entry carries that command ID. A new decision uses a new ID.
 
+Identical copies sent at the same moment can get different answers, all describing
+the one decision: 202 with the same `command_id` (`recorded` or `pending`) and, once
+that decision has ended the case, 409 `The case is no longer running; the command
+was not applied` or 409 `The instance could not accept the command`. Such a 409
+does not undo the copy that was accepted: read the case and look for the command ID
+in `history`.
+
+Without a `command_id` in the body, the API derives a 64-character ID from the case,
+the command and the record's revision, and returns it. Use it to find the command
+in `history`. It cannot be sent back as `command_id` (HTTP 400 `Only decisions
+accept a command_id, a lowercase UUIDv4`), and resending the same body without an
+ID after it was recorded gets the 409 for the case's new status, not a receipt. To
+be able to resend a decision safely, send your own UUIDv4.
+
 Use `decision=reject` to reject. Include `corrected_output` for corrections; invalid
 model JSON requires a valid corrected object or list before approval. After Durable
 accepts the event submission, HTTP 202 includes `accepted: true`, `command_id`, and
@@ -329,7 +356,8 @@ final status, read with `GET /reviews/{id}`, is authoritative.
 Commands that reach an open case are handled one at a time in arrival order, each
 once, including several sent at the same moment. A replayed decision whose command
 ID is in history returns `confirmation: recorded`, with `applied: false` and the
-`not_applied` reason when it was not applied. Any command sent to an ended case
+`not_applied` reason when it was not applied; this holds after the case has ended,
+when the receipt carries the ended status. Any new command sent to an ended case
 returns 409 with `This case has ended (<status>); the command was not applied`.
 
 A decision that cannot be accepted returns HTTP 409 with the case `status` and
@@ -359,7 +387,9 @@ REST and JSON-string payloads from the Python Durable client, retaining the acto
 and command ID in either form.
 
 Each business activity gets five automatic attempts, with a five-second retry
-interval. This Python Durable SDK does not expose a backoff coefficient. After
+interval. This Python Durable SDK does not expose a backoff coefficient. With review
+on, the orchestration schedules these retries itself, so commands sent between
+attempts are handled; with review off, the Durable host retries. After
 exhaustion, the case records the failed step and waits for retry, cancel or the
 operator deadline. The record's `failure` holds `step`, `attempts` and `error`;
 `error` is one line of at most 300 characters with the exception type and message,
@@ -380,9 +410,15 @@ While a review case runs it always has one open wait for each command event
 (`ReviewDecision`, `ReviewRetry`, `ReviewCancel`), including while an activity or
 timer is pending, and queues delivered commands in arrival order. The Durable
 Functions Python SDK (1.7.0) gives an event that arrives with no open wait to every
-later wait for that name, so a helper that waits for these events in a new
-orchestration must keep the same rule: yield through `wait_for` in
-`pipelineUtils/review_flow.py`.
+later wait for that name. The Functions host also awaits the orchestration's
+actions strictly in order, and an action whose only new children are command waits
+cannot complete by itself; when the orchestration had moved on, such an action
+left the case stalled. So each repeated wait also carries a timer that is cancelled
+as soon as the wait returns, and review-path activities are retried by the
+orchestration, not the host. A case that needs two approvals records the first at
+once and waits for the second. A helper that waits for these events in a new
+orchestration must keep the same rules: yield through `wait_for` and run
+activities through `call` in `pipelineUtils/review_flow.py`.
 
 Do not change orchestration logic under waiting instances without a versioning or
 drain plan. A host restart is supported because activity results, snapshots and
