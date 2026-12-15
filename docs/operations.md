@@ -235,31 +235,52 @@ case.
 
 Changing a record needs a Cosmos DB data-plane role on the account, such as
 **Cosmos DB Built-in Data Contributor** (role ID
-`00000000-0000-0000-0000-000000000002`). The identity that ran `azd provision`
-already has it. Grant it to another operator with:
+`00000000-0000-0000-0000-000000000002`). The identity that ran provisioning
+(`principalId`) has it. Grant it to another principal with the command below. It
+uses the account's full resource ID as the scope: a bare `--scope "/"` also means
+the whole account, but Git Bash on Windows rewrites `/` into a path unless
+`MSYS_NO_PATHCONV=1` is set.
 
 ```sh
+account=$(az cosmosdb show -g <group> -n <cosmos-account> --query id -o tsv)
 az cosmosdb sql role assignment create -g <group> -a <cosmos-account> \
   --role-definition-id 00000000-0000-0000-0000-000000000002 \
-  --principal-id <operator-object-id> --scope "/"
+  --principal-id <principal-object-id> --scope "$account" --query name -o tsv
 ```
 
-On a private installation the Cosmos DB account has no public access, so the
-script must run inside the virtual network, for example on the jump VM from its
-checkout, whose `.venv` already has the packages. The VM's managed identity has no
-Cosmos DB data role: either sign in on the VM with `az login` as an identity that
-has the role (such as the deploying identity), or grant the role above to the VM
-identity's principal ID and sign in with
-`az login --identity --client-id <TEST_VM_MANAGED_IDENTITY_CLIENT_ID>`. The role
-assignment itself is a management call and can be made from any machine.
+The command prints the assignment's ID; keep it to remove the assignment later
+with `az cosmosdb sql role assignment delete -g <group> -a <cosmos-account>
+--role-assignment-id <assignment-id> --yes`.
 
-Then run the script below from a machine that can reach the account, signed in
-with `az login` as that identity,
-with the `azure-cosmos` and `azure-identity` packages installed (both are in
-`pipeline/requirements.txt`). Save it as `close_case.py`. Set the environment
-variables `COSMOS_DB_URI` and `COSMOS_DB_DATABASE_NAME` to the function app
-settings of the same names, `CASE_ID` to the case, `STATUS` to `completed` or
-`cancelled`, and for `completed` also `GOLD_CONTAINER` and `GOLD_PATH`, then run
+On a private installation the Cosmos DB account has no public access, so the
+script must run inside the virtual network, on the jump VM from its checkout,
+whose `.venv` already has the packages. The deploying identity has the role but
+works from outside the network, and the VM's managed identity has no Cosmos DB
+data role. The way that works:
+
+1. From the provisioning machine, read the VM identity's principal ID and grant it
+   the role with the command above (a management call, which works from outside
+   the network):
+   `az identity list -g <group> --query "[?clientId=='<TEST_VM_MANAGED_IDENTITY_CLIENT_ID>'].principalId" -o tsv`.
+2. On the VM, sign in as that identity with
+   `az login --identity --client-id <TEST_VM_MANAGED_IDENTITY_CLIENT_ID>` (the
+   handoff already does) and run the script below. Data-plane role assignments can
+   take a few minutes to apply.
+3. Remove the assignment afterwards.
+
+Alternatively, sign in on the VM with `az login` as the deploying identity, which
+already has the role, and skip the grant.
+
+Run the script with the `azure-cosmos` and `azure-identity` packages installed
+(both are in `pipeline/requirements.txt`), signed in with `az login` as an
+identity that has the role. Save it as `close_case.py`. Set these environment
+variables: `COSMOS_DB_URI` and `COSMOS_DB_DATABASE_NAME`, which are deployment
+outputs, so read them from the azd environment (on a private installation, the
+VM's, filled by the handoff) with `azd env get-value COSMOS_DB_URI` and
+`azd env get-value COSMOS_DB_DATABASE_NAME`; `COSMOS_DB_REVIEWS_CONTAINER` only if
+the installation renamed the container (the function app setting of that name;
+default `reviews`); `CASE_ID` to the case; `STATUS` to `completed` or `cancelled`;
+and for `completed` also `GOLD_CONTAINER` and `GOLD_PATH`. Then run
 `python close_case.py`. It saves a copy of the record for audit as
 `<case-id>.before.json`, then writes the closing entry:
 
@@ -268,7 +289,8 @@ import datetime, json, os
 from azure.cosmos import CosmosClient
 from azure.identity import AzureCliCredential
 reviews = (CosmosClient(os.environ['COSMOS_DB_URI'], AzureCliCredential())
-           .get_database_client(os.environ['COSMOS_DB_DATABASE_NAME']).get_container_client('reviews'))
+           .get_database_client(os.environ['COSMOS_DB_DATABASE_NAME'])
+           .get_container_client(os.environ.get('COSMOS_DB_REVIEWS_CONTAINER') or 'reviews'))
 case_id, status = os.environ['CASE_ID'], os.environ['STATUS']
 assert status in ('completed', 'cancelled')
 record = reviews.read_item(case_id, partition_key=case_id)

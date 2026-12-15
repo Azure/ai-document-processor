@@ -277,8 +277,10 @@ checks out the pinned commit to `C:\github\ai-document-processor` and logs to
 the same environment name. The Bastion user is `adp-user` (or your `vmUserName`)
 and the password is the secret in the
 [Key Vault for the VM password](#key-vault-for-the-vm-password). The bootstrap
-installs PowerShell 7 (`pwsh`); open a `pwsh` terminal for the commands below,
-which need PowerShell 7.4 or later and do not run in Windows PowerShell 5.1. The bootstrap uses its own SYSTEM
+installs PowerShell 7 (`pwsh`). The commands below are written for PowerShell 7.4
+or later and are not supported in Windows PowerShell 5.1: run them in a `pwsh`
+terminal, or through the run-command launcher below, which starts `pwsh` for
+them. The bootstrap uses its own SYSTEM
 profile; an interactive user must authenticate explicitly rather than inheriting
 that profile. The bootstrap installs the Chocolatey package `azd` 1.14.100, which is
 azd 1.14.0 (`azd version` reports 1.14.0). It prints a warning that it is out of
@@ -333,9 +335,9 @@ Invoke-Checked 'azd deploy' { azd deploy --environment $env:AZURE_ENV_NAME --no-
 ```
 
 Each native command's exit code is checked, so a failed step, `azd deploy`
-included, ends the block with an error and a non-zero exit code. The block is
-written for PowerShell 7.4 (`pwsh`); run it there, including from a run command
-(next section).
+included, ends the block with an error and a non-zero exit code. Run it under
+`pwsh`: in a `pwsh` terminal on the VM, or from a run command through the launcher
+in the next section, never as the run-command script itself.
 
 The loop refreshes local values from the exact ARM deployment, including the app
 selected for azd deployment. It does not copy credentials or the private parameter
@@ -430,6 +432,22 @@ if ($view.executionState -ne 'Succeeded' -or $view.exitCode -ne 0) { throw "Run 
 
 Create the run command after building `launcher.ps1` above. A VM keeps at most 25
 managed run commands; delete each one when finished.
+
+#### Notifications
+
+The ARM parameter `reviewNotifySecretUri` (azd `REVIEW_NOTIFY_SECRET_URI`) is a
+Key Vault secret URI for the notification webhook address. On a private
+installation the template's own vault (`KEY_VAULT_NAME`) has no public access, and
+the VM's managed identity cannot write secrets to it by default; only the
+deploying identity has Key Vault Administrator there, and it must write from
+inside the virtual network. A setup that works without that: keep the secret in a
+separate vault that the function app can reach over its network, give the app's
+managed identity Key Vault Secrets User on that vault, write the secret there, set
+its versionless URI as `reviewNotifySecretUri` in the parameter file and rerun the
+deployment. The app must also be able to reach the receiver through the virtual
+network's outbound rules. See
+[notifications in human review](humanReview.md#optional-page-and-notifications) for
+the full guidance.
 
 #### Upgrade
 
