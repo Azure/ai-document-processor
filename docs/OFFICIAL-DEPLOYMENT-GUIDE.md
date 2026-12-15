@@ -34,9 +34,6 @@ The AI Document Processor (ADP) is an Azure-based accelerator that automates doc
 3. Processes content with Azure OpenAI (via AI Foundry)
 4. Writes structured output (JSON) to blob storage
 
-Audio transcription is verified on a public installation only; see
-[audio processing](#audio-processing).
-
 ### Business Value
 
 - **Developer Foundation** - Scaffolding for custom document processing workflows
@@ -476,9 +473,9 @@ When enabled, PDFs are converted to images page-by-page and sent to the vision-c
 The AI Services account is deployed with outbound network access restricted to
 the data storage account's blob endpoint, and its system-assigned identity has
 Storage Blob Data Reader on that account. Speech batch transcription reads each
-audio blob with that identity; no SAS is created. This is verified on a public
-installation. On a network-isolated installation the storage account accepts
-traffic only through private endpoints, so audio is expected to fail there. See
+audio blob with that identity; no SAS is created. On a private installation Speech
+reaches the storage account through its trusted Azure services exception
+(`bypass: AzureServices`), so the data account must keep that setting. See
 [troubleshooting](troubleShootingGuide.md#audio-files-fail-with-no-permission-to-access-this-outbound-connection).
 
 Audio files are automatically detected and routed to Azure AI Services Speech-to-Text:

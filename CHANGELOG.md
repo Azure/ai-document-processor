@@ -2,14 +2,6 @@
 
 ## Unreleased pipeline fixes
 
-### Known limitations
-
-- Audio transcription on a network-isolated installation is not verified. The
-  data storage account there accepts traffic only through private endpoints, which
-  the Speech batch service does not use, so audio is expected to still fail at the
-  speech step; see
-  [troubleshooting](docs/troubleShootingGuide.md#audio-files-fail-with-no-permission-to-access-this-outbound-connection).
-
 ### Upgrade notes
 
 Before upgrading, stop new uploads, let running orchestrations finish and drain
@@ -19,9 +11,17 @@ open review cases; see [operations](docs/operations.md#upgrade). Then:
   for an ARM-first installation) to apply the AI Services outbound allow-list and
   the storage role described under Fixes and changes. The allow-list can take up to
   15 minutes to reach every Speech node; until then some submissions still fail
-  with `No permission to access this outbound connection`.
-  If you granted that role by hand, delete that assignment first, or provisioning
-  fails with `RoleAssignmentExists`.
+  with `No permission to access this outbound connection`. Retry a case left in
+  `needs_attention` at `speechToText` once the list applies. If you granted that
+  role by hand, delete that assignment first, or provisioning fails with
+  `RoleAssignmentExists`. Speech also relies on the data storage account keeping
+  `bypass: AzureServices`; see
+  [troubleshooting](docs/troubleShootingGuide.md#audio-files-fail-with-no-permission-to-access-this-outbound-connection).
+- **Storage resource access rules.** As in earlier releases, each provision sets the
+  data storage account's network rules from the template, including an empty
+  `resourceAccessRules` list. Resource instance rules added outside the template
+  (for example one added by Microsoft Defender for Storage) are removed on every
+  provision; add them again afterwards if you need them.
 - **Hook prerequisites.** The azd hooks now run Python scripts. Install the
   [deployment hook prerequisites](docs/evaluation.md#check-every-deployment) into
   the Python environment the hooks use (`PYTHON`, or `python` on `PATH`), and set
@@ -258,15 +258,15 @@ Runtime:
 - `multidict` is pinned to 6.7.1, replacing the withdrawn 6.3.0 release.
 - The speech step reports the Speech service's status, code and message when a
   submission or transcription fails; it failed with `KeyError: 'self'`.
-- Audio transcription works on a public installation. It failed in every
-  configuration with
+- Audio transcription works. It failed in every configuration with
   `Speech submission failed: HTTP 403 Forbidden: No permission to access this outbound connection.`
   The AI Services account keeps outbound network access restricted, but its
   `allowedFqdnList` now holds the data storage account's blob endpoint, and its
   system-assigned identity has Storage Blob Data Reader on that account, so batch
-  transcription reads the audio with that identity and no SAS. Verified on Flex
-  Consumption with public networking; a network-isolated installation is not
-  verified (see Known limitations).
+  transcription reads the audio with that identity and no SAS. On a private
+  installation Speech reaches the storage account through its trusted Azure
+  services exception (`bypass: AzureServices`). Verified on all four
+  configurations: Flex Consumption and Dedicated, each public and private.
 - Script options now have `--help` descriptions, and the PowerShell review wrappers
   honour `PYTHON`.
 

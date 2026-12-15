@@ -435,7 +435,9 @@ operator deadline. The record's `failure` holds `step`, `attempts` and `error`;
 `error` is one line of at most 300 characters with the exception type and message,
 for example `Activity function 'runDocIntel' failed: HttpResponseError: (InvalidRequest) Invalid request. Inner error: (InvalidContent) The file is corrupted or format is unsupported. ...`,
 with the service's inner error code and message when it gives one, file paths
-replaced by `<path>` and no stack trace. The full exception is in the function app's logs for the failed activity. Retry repeats only that step, preserving earlier activity
+replaced by `<path>` and no stack trace. `failure` describes the most recent
+failure: a successful retry clears `failed_step` and moves the case on, but leaves
+`failure` in place, so read `status` and `failed_step` for the current state. The full exception is in the function app's logs for the failed activity. Retry repeats only that step, preserving earlier activity
 results. The release activity never creates a missing container. Its stable blob
 path and overwrite semantics make a repeated release idempotent.
 

@@ -140,9 +140,11 @@ account and that the account is reachable.
 
 ### Audio files fail with "No permission to access this outbound connection"
 
-The speech step fails with
-`Speech submission failed: HTTP 403 Forbidden: No permission to access this outbound connection.`
-The AI Services account restricts outbound network access
+This section covers both audio failures: the speech step fails with
+`Speech submission failed: HTTP 403 Forbidden: No permission to access this outbound connection.`,
+or with `Speech transcription failed: InvalidUri: Authentication failed for recordings URI.`
+
+**403 at submission.** The AI Services account restricts outbound network access
 (`restrictOutboundNetworkAccess`), so the Speech batch service may reach only the
 hosts in its `allowedFqdnList`. The template lists the data storage account's blob
 endpoint there and gives the account's system-assigned identity Storage Blob Data
@@ -152,20 +154,42 @@ earlier template have no allow-list: provision again. After a change to the list
 allow up to 15 minutes before every submission is accepted; earlier ones can still
 fail this way.
 
-If the submission is accepted but the transcription fails with
-`InvalidUri: Authentication failed for recordings URI`, the AI Services identity
-cannot read the blob: check its Storage Blob Data Reader assignment on the data
-storage account.
+**InvalidUri after submission.** The submission was accepted, but Speech could not
+read the blob. There are two causes:
 
-On a network-isolated installation the data storage account has public network
-access disabled and accepts traffic only through its private endpoints, which the
-Speech batch service does not use, so audio is expected to fail there even with the
-allow-list and role. This has not been tested. Making it work needs a storage
-network decision outside this template's defaults (for example public access from
-selected networks with a resource instance rule for the AI Services account).
+- The AI Services identity lacks Storage Blob Data Reader on the data storage
+  account.
+- The data storage account's network `bypass` does not include `AzureServices`.
+  On a private installation the account has public network access disabled and
+  default action `Deny`; Speech reaches it only through that trusted Azure services
+  exception. A policy that hardens storage accounts may remove it.
 
-With review on, a failed case moves to `needs_attention` at `speechToText`; cancel
-it. With review off, the orchestration fails after five attempts.
+Check the live settings (PowerShell; the resource names are in the azd
+environment or the deployment outputs):
+
+```powershell
+$ai = '<ai-services-account>'; $data = '<data-storage-account>'; $rg = '<resource-group>'
+az cognitiveservices account show -g $rg -n $ai --query "{restrict:properties.restrictOutboundNetworkAccess, allowed:properties.allowedFqdnList}" -o json
+$principal = az cognitiveservices account show -g $rg -n $ai --query identity.principalId -o tsv
+$dataId = az storage account show -g $rg -n $data --query id -o tsv
+az role assignment list --assignee $principal --scope $dataId --query "[].roleDefinitionName" -o tsv
+az storage account show -g $rg -n $data --query networkRuleSet.bypass -o tsv
+```
+
+Expect `allowed` to list `<data-storage-account>.blob.core.windows.net`, the role
+list to include `Storage Blob Data Reader`, and the bypass to include
+`AzureServices`. Provisioning again restores all three.
+
+**After fixing the cause.** With review on, the failed case is in `needs_attention`
+at `speechToText`. Once the cause is fixed (or the allow-list has had its 15
+minutes), retry it with `POST /reviews/{id}/retry`; the step runs again and the
+case continues. Cancel it only if you do not want the document processed. With
+review off, the orchestration fails after five attempts; upload the file again.
+
+**Testing with `data/hello.wav`.** With review on and the shipped invoice prompt
+and rules, this file transcribes as "Hello." and then stops at the review gate with
+mostly empty fields, because it is not an invoice. That is expected; the speech
+step worked.
 
 ### A changed setting has no effect
 

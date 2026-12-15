@@ -467,6 +467,16 @@ if ($view.executionState -ne 'Succeeded' -or $view.exitCode -ne 0) { throw "Run 
 Create the run command after building `launcher.ps1` above. A VM keeps at most 25
 managed run commands; delete each one when finished.
 
+#### Audio transcription
+
+Audio transcription works on a private installation as shipped. The data storage
+account keeps public network access disabled, and Speech batch transcription reads
+each audio blob through the account's trusted Azure services exception
+(`bypass: AzureServices`) with the AI Services account's managed identity. Keep
+that bypass: without it the speech step fails with
+`InvalidUri: Authentication failed for recordings URI`. See
+[audio troubleshooting](troubleShootingGuide.md#audio-files-fail-with-no-permission-to-access-this-outbound-connection).
+
 #### Notifications
 
 The ARM parameter `reviewNotifySecretUri` (azd `REVIEW_NOTIFY_SECRET_URI`) is a

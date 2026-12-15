@@ -364,6 +364,11 @@ create`) is upgraded by rerunning that deployment with the new commit and then t
 handoff on the VM, not with `azd provision`; see
 [private networking: upgrade](privateNetworking.md#upgrade).
 
+Each provision sets the data storage account's network rules from the template,
+including an empty list of resource instance rules, so rules added outside the
+template (for example by Microsoft Defender for Storage) are removed; add them
+again afterwards if you need them.
+
 ## Uninstall
 
 1. Delete the Azure resources: `azd down` (add `--force` to skip the confirmation),

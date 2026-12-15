@@ -8,10 +8,6 @@ YouTube Videos:
 ## Description
 AI Document Processor Accelerator is designed to help companies leverage LLMs to automate document and file processing tasks. The accelerator uses bicep templates to provision Azure Function App, Storage account,  to manage your documents life cycle from raw PDF, word doc, or .mp3, extract meaningful entities and insights, and write an output report, CSV, or JSON to a blob storage container. 
 
-**Known limitation:** audio transcription is verified on a public installation
-only. On a network-isolated installation it is expected to fail at the speech step;
-see [troubleshooting](docs/troubleShootingGuide.md#audio-files-fail-with-no-permission-to-access-this-outbound-connection).
-
 An optional human review step can hold extracted results for a person to approve,
 correct or reject before they are released to the `gold` container. Review is off
 by default.
