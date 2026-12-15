@@ -480,7 +480,8 @@ or a client built on the API.
 
 1. In Entra mode, open
    `https://<function-host>/.auth/login/aad?post_login_redirect_uri=/api/review` to sign
-   in and reach the page. In key mode, open **Function-key connection** and enter the
+   in and reach the page. Opening `/api/review` without signing in first returns
+   a bare HTTP 401 by design; use the sign-in address instead. In key mode, open **Function-key connection** and enter the
    key and an actor name (see the key-mode note [below](#optional-page-and-notifications)).
 2. Choose a **Case status** (normally `awaiting_review`) and select **Refresh**. Use
    **Next page** for more cases.
@@ -556,6 +557,15 @@ secret before it expires; see [renew the browser sign-in secret](#renew-the-brow
 An interrupted secret operation stops for reconciliation rather than creating
 unbounded new credentials.
 
+To add browser sign-in to an installation set up without `--vault`, do not rerun
+the script with `--vault`: the vault is part of the saved state's scope, so it
+stops with `State belongs to another scope or role set`. Follow
+[renew the browser sign-in secret](#renew-the-browser-sign-in-secret) instead; the
+same steps create the first secret. Browser sessions also need the review
+application's own client ID in `REVIEW_AUTH_ALLOWED_CLIENT_IDS` once that list is
+set; without it a signed-in person gets HTTP 403 with an empty page (see
+[allowed callers](#allowed-callers)).
+
 Then run `azd provision`. Provisioning switches `REVIEW_AUTH_MODE` to `entra` and
 configures App Service Authentication. Restart the app after changing settings by
 stopping and then starting it (`az functionapp stop -g <group> -n <app>`, then
@@ -624,7 +634,22 @@ that hosts the review app. In the Microsoft Entra admin center, open
 reviewer and the **Review.Approver** role, then select **Assign**. Assign
 **Review.Operator** to anyone responsible for retry or cancel. If the reviewer
 was already signed in, start a new sign-in session so the token contains the
-new assignment. Verify that the approver can open the enabled review page and
+new assignment.
+
+To assign the role from the command line, use Microsoft Graph with the review
+application's service principal object ID and the role ID (both printed by
+`setupReviewAuth.py` and kept in `.review-auth/state.json`) and the person's
+object ID. PowerShell:
+
+```powershell
+$reviewSp = '<review service principal object ID>'
+@{ principalId = '<user object ID>'; resourceId = $reviewSp; appRoleId = '<Review.Approver role ID>' } |
+    ConvertTo-Json | Set-Content -LiteralPath role.json
+az rest --method post --url "https://graph.microsoft.com/v1.0/servicePrincipals/$reviewSp/appRoleAssignedTo" --body '@role.json' --headers 'Content-Type=application/json'
+Remove-Item role.json
+```
+
+The person needs a new sign-in session to pick up the role. Verify that the approver can open the enabled review page and
 that a signed-in test user with no review role receives HTTP 403.
 
 | Operation | Required role |
@@ -932,7 +957,10 @@ Power Automate flow, an authorized Teams connection, a test channel and a review
    callback URL in Key Vault and out of flow screenshots and logs.
 2. Deduplicate on `notification_id`. On `opened`, use **Post card in a chat or
    channel** for the test channel. Include the filename, due time, the matched
-   fields and an **Open review** URL button pointing to `links.page`. Keep the Teams
+   fields and an **Open review** URL button pointing to `links.page`. That link opens
+   the page directly, and a reviewer who is not signed in gets HTTP 401; also give
+   them the sign-in address
+   `https://<function-host>/.auth/login/aad?post_login_redirect_uri=/api/review`. Keep the Teams
    message ID keyed by `case_id` so a reminder or `closed` event can update the
    same card. Use the enabled, Entra-authenticated review page to submit the
    decision or a correction as the signed-in reviewer.
