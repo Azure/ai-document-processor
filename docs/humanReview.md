@@ -608,7 +608,9 @@ the review application (for example Cloud Application Administrator).
    ```powershell
    $testAppId = az ad app create --display-name 'Review API test client' --query appId -o tsv
    $testSpId = az ad sp create --id $testAppId --query id -o tsv
-   $testSecret = az ad app credential reset --id $testAppId --display-name 'review test' --years 1 --query password -o tsv
+   # A throwaway secret: let it expire after a day.
+   $end = (Get-Date).ToUniversalTime().AddDays(1).ToString('yyyy-MM-ddTHH:mm:ssZ')
+   $testSecret = az ad app credential reset --id $testAppId --display-name 'review test' --end-date $end --query password -o tsv
    ```
 
 3. Assign the role to the test service principal. Write the body to a file so
@@ -646,9 +648,17 @@ the review application (for example Cloud Application Administrator).
    ```powershell
    $form = @{ client_id = $testAppId; client_secret = $testSecret; grant_type = 'client_credentials'
               scope = "api://$(azd env get-value REVIEW_AUTH_CLIENT_ID)/.default" }
-   $env:REVIEW_ACCESS_TOKEN = (Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$(azd env get-value AZURE_TENANT_ID)/oauth2/v2.0/token" -Body $form).access_token
+   $tokenUri = "https://login.microsoftonline.com/$(azd env get-value AZURE_TENANT_ID)/oauth2/v2.0/token"
+   # A new secret often needs 10 to 20 seconds before the token request succeeds.
+   foreach ($attempt in 1..6) {
+       try { $env:REVIEW_ACCESS_TOKEN = (Invoke-RestMethod -Method Post -Uri $tokenUri -Body $form).access_token; break }
+       catch { if ($attempt -eq 6) { throw }; Start-Sleep -Seconds 10 }
+   }
    Remove-Item Env:FUNCTION_KEY -ErrorAction SilentlyContinue
    ```
+
+   A newly created client secret is often refused for the first 10 to 20 seconds;
+   the loop retries for up to a minute.
 
 The token is valid for about an hour. The review API records the test service
 principal's object ID as the actor, so a two-approval check needs two test
