@@ -15,6 +15,9 @@
 #   ./commandUtils/quota/check-vm-quota.sh -l eastus2 -s <sub-id>   # Both
 #==============================================================================
 set -euo pipefail
+# Git Bash on Windows rewrites arguments that start with '/', such as /subscriptions/...
+# resource IDs. This variable turns that off and has no effect elsewhere.
+export MSYS_NO_PATHCONV=1
 
 # --- Parse arguments ---
 LOCATION="eastus2"

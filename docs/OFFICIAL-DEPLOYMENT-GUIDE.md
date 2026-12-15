@@ -572,6 +572,12 @@ az eventgrid system-topic event-subscription list -g $resourceGroup --system-top
 
 The `commandUtils/quota/` directory contains helper scripts for diagnosing Azure quota and VM SKU availability issues before deploying.
 
+The scripts run under Bash on Linux and macOS and under Git Bash on Windows. Git
+Bash rewrites arguments that begin with `/`, which breaks `/subscriptions/...`
+scopes; the scripts turn this off for their own commands. When you run one of the
+`az quota` commands they print yourself in Git Bash, prefix it with
+`MSYS_NO_PATHCONV=1`.
+
 ### `check-asp-quota.sh` — App Service Plan Quota Check
 
 Validates which App Service Plan SKUs are available on your subscription using the Azure Quota API (`az quota`).

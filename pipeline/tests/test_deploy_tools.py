@@ -111,6 +111,23 @@ def test_vm_antimalware_follows_its_documented_environment_variable():
     assert json.loads((root / 'infra/main.json').read_bytes())['parameters']['vmAntiMalware']['defaultValue'] is True
 
 
+def test_shell_scripts_passing_resource_ids_disable_git_bash_path_conversion():
+    root = Path(__file__).resolve().parents[2]
+    checked = []
+    for script in sorted(root.glob('**/*.sh')):
+        if '.git' in script.parts or 'node_modules' in script.parts:
+            continue
+        lines = script.read_text(encoding='utf-8').splitlines()
+        uses = [i for i, line in enumerate(lines)
+                if re.search(r'--(scope|ids)\b', line) and not line.lstrip().startswith(('#', 'echo'))]
+        if not uses:
+            continue
+        checked.append(script.name)
+        exported = [i for i, line in enumerate(lines) if line.strip() == 'export MSYS_NO_PATHCONV=1']
+        assert exported and exported[0] < uses[0], script.relative_to(root)
+    assert 'check-asp-quota.sh' in checked
+
+
 def test_dedicated_plan_size_follows_its_environment_variable():
     root = Path(__file__).resolve().parents[2]
     parameters = json.loads((root / 'infra/main.parameters.json').read_text())['parameters']
