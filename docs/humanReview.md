@@ -287,20 +287,25 @@ the case failed before writing it). When an approver has corrected the output an
 another approval is still required, `proposed_output` and `proposed_by` hold that
 correction; a later approval without `corrected_output` releases `proposed_output`,
 and the page shows it in place of the model output. `content_fingerprint` is a
-short ID of the content on offer (`proposed_output`, or the model output when
-there is none). `GET /reviews/{id}/document`
+short ID of the content on offer: the fingerprint of `proposed_output`. A case
+without a correction has the same constant value as every other uncorrected case
+(the fingerprint of no correction), which is sound because a case's model output
+never changes; compare fingerprints only within one case. `GET /reviews/{id}/document`
 downloads only the blob recorded for that case, with no SAS URL or arbitrary path
 parameter. The current Python response binding buffers the download and rejects
 documents larger than 50MB with HTTP 413; it is not a streaming response.
 
 After setting `CASE_ID` to a returned case ID:
 
-An approval without `corrected_output` counts only for the content its sender was
-shown. Send the `content_fingerprint` you read the case with as `based_on`; without
-it, the API stamps the approval with the content on offer when it accepts the
-request. If another approver's correction is applied first, the approval is
-recorded as `decision_not_applied` with `content_changed` and does not count: read
-the case again and approve what it now shows. An approval with `corrected_output`
+An approval without `corrected_output` is checked against the content it is
+based on. Send the `content_fingerprint` you displayed as `based_on`, as the review
+page does: the approval then counts only for exactly that content. API clients
+should always send it. A client that omits it is stamped with the content on offer
+when the API accepts the request; that protects against a correction applied after
+acceptance, but not against one applied just before, which the client may never
+have fetched. If the content no longer matches when the approval is handled, it
+is recorded as `decision_not_applied` with `content_changed` and does not count:
+read the case again and approve what it now shows. An approval with `corrected_output`
 proposes that content and needs no `based_on`. `based_on` must be the 16
 hexadecimal characters of a `content_fingerprint` (otherwise HTTP 400). Events
 raised directly through the Durable management API carry no `based_on` and are
@@ -780,10 +785,15 @@ Clearing `REVIEW_AUTH_CLIENT_ID` and provisioning again sets `REVIEW_AUTH_MODE` 
 `key`, but it does not undo what Entra mode created: App Service Authentication
 stays enabled with the old application registration and allowed-caller list, and
 the `REVIEW_AUTH_CLIENT_SECRET` app setting stays (the template keeps existing app
-settings). Turn them off yourself. Drain or finish open cases first, because
-callers lose their current way in while you switch.
+settings). Turn them off yourself. Drain or finish open cases first: from step 1
+the review API is in key mode, so bearer-token callers and the page's Entra
+sign-in stop working, and only function-key callers are served. Function-key
+callers already get 200 after step 1, because App Service Authentication passes
+unauthenticated requests through to the app.
 
-1. Clear the values and provision. With azd:
+1. Clear the values and provision. With azd (`azd up` works in place of
+   `azd provision`; clearing `REVIEW_AUTH_SECRET_URI` is harmless if it was never
+   set):
 
    ```powershell
    azd env set REVIEW_AUTH_CLIENT_ID '' --no-prompt
@@ -817,11 +827,13 @@ callers lose their current way in while you switch.
    them; a later switch back to Entra mode replaces it.
 3. Stop, then start the app (see [Entra identity and roles](#entra-identity-and-roles)),
    then check that `GET /api/reviews?limit=1` with the function key in
-   `x-functions-key` returns 200. The review API reads the mode when each request
-   arrives, so this check covers cases already in flight.
+   `x-functions-key` returns 200; allow about two minutes after the start before
+   it does. The review API reads the mode when each request arrives, so this check
+   covers cases already in flight.
 
 The application registration, its secret in Key Vault and any role assignments
-remain; delete them when no longer needed (`az ad app delete --id <client-id>`).
+remain. Deleting them is optional and needs directory permissions to delete the
+application (`az ad app delete --id <client-id>`).
 
 ## Optional page and notifications
 

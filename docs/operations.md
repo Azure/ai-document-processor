@@ -193,12 +193,11 @@ union traces, exceptions
 
 From the command line, `az monitor app-insights query` (the `application-insights`
 CLI extension) searches only the last hour unless you widen it with `--offset`,
-whatever the query's own time filter says. Save the query above in
-`case-query.kql`, then:
+whatever the query's own time filter says, and takes the query on one line:
 
 ```sh
-az monitor app-insights query -g <group> --app <application-insights-name> \
-  --analytics-query "$(cat case-query.kql)" --offset 7d
+caseId='<case-id>'
+az monitor app-insights query -g <group> --app <application-insights-name> --offset 7d --analytics-query "union traces, exceptions | where message has '$caseId' or outerMessage has '$caseId' | project timestamp, itemType, severityLevel, message = coalesce(message, outerMessage) | order by timestamp asc"
 ```
 
 To end a stalled or broken instance, terminate it:

@@ -216,13 +216,16 @@ Human review:
   so commands can arrive between attempts. Cases stalled before upgrading stay
   stalled; [operations](docs/operations.md#a-stuck-or-broken-case) describes how
   to recognise them, terminate them and close their records.
-- A plain approval counts only for the content its sender was shown. Earlier, when
+- A plain approval is checked against the content it is based on. Earlier, when
   one approver sent a correction and another a plain approval at the same moment,
   the plain approval could count toward the correction its sender never saw, and
   the corrected output was released with one person having seen it. The review API
-  now returns `content_fingerprint` with each case and stamps a plain approval with
-  the content it was given for (`based_on`, which clients and the page can send
-  themselves); an approval for content a correction has replaced is recorded as
+  now returns `content_fingerprint` with each case. A client that sends it back as
+  `based_on`, as the review page does, has its approval counted only for exactly
+  that content; API clients should always send it. For a client that omits it, the
+  API stamps the content on offer when it accepts the request, which protects
+  against a correction applied after acceptance but not one applied just before.
+  An approval for content that no longer matches is recorded as
   `decision_not_applied` with `content_changed`, and the page reloads the case.
 - The documentation states that `approvals_required` accepts only `1` or `2`, and
   that a missing or invalid rules file sends every result to review under fallback
