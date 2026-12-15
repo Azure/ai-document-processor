@@ -32,20 +32,26 @@ class Context:
         self.events = defaultdict(list)
         self.responses = {name: deque(values) for name, values in (responses or {}).items()}
         self.status = None
+        # Retries the workflow schedules itself: an Exception response stands for all five
+        # attempts failing, and only the first attempt of a step is listed in calls.
+        self.attempts, self.failed_attempts = [], {}
 
     def wait_for_external_event(self, name):
         task = Task('event', name)
         self.events[name].append(task)
         return task
 
-    def call_activity_with_retry(self, name, retry, payload):
-        assert retry.max_number_of_attempts == 5
+    def call_activity(self, name, payload):
         task = Task('activity', name, deepcopy(payload))
-        self.calls.append(task)
+        if not self.failed_attempts.get(name):
+            self.calls.append(task)
+        self.attempts.append(task)
         return task
 
     def create_timer(self, due):
-        task = Task('timer', due=due)
+        # A timer created right after a failed attempt is the pause before the retry.
+        last = self.attempts[-1] if self.attempts else None
+        task = Task('pause' if last and isinstance(last.result, Exception) else 'timer', due=due)
         self.timers.append(task)
         return task
 
@@ -92,6 +98,12 @@ def drive(context, signals=(), rules=None, reasons=None, settings=None):
             if completed:
                 send = completed
                 continue
+            pause = next((x for x in task.children if x.kind == 'pause'), None)
+            if pause and not during:
+                context.current_utc_datetime = pause.due
+                pause.complete(None)
+                send = pause
+                continue
             if activity and not during:
                 selected = activity
             else:
@@ -113,7 +125,11 @@ def drive(context, signals=(), rules=None, reasons=None, settings=None):
             context.records.append(deepcopy(selected.payload))
             result = {'id': selected.payload['id']}
         elif selected.name in context.responses and context.responses[selected.name]:
-            result = context.responses[selected.name].popleft()
+            result = context.responses[selected.name][0]
+            failed = context.failed_attempts.get(selected.name, 0) + 1 if isinstance(result, Exception) else 0
+            context.failed_attempts[selected.name] = failed % 5
+            if failed in (0, 5):
+                context.responses[selected.name].popleft()
         else:
             result = {'total': 1200} if selected.name == 'first' else {'published': True}
         selected.complete(result)
@@ -353,15 +369,19 @@ def test_notifications_and_decimal_reminder_never_include_observed_values():
 
 
 def test_notification_failure_is_recorded_without_blocking_or_leaking_error():
+    # Five attempts with pauses between them use part of the review window.
     context = Context({'notifyReview': [RuntimeError('secret webhook URL')]})
-    assert drive(context, [decision()], settings={'notify_enabled': True}) == 'completed'
+    assert drive(context, [decision()], settings={'notify_enabled': True},
+                 rules={'timeout_hours': 1}) == 'completed'
     assert any(item['event'] == 'notification_failed' for item in context.records[-1]['history'])
     assert 'secret webhook URL' not in json.dumps(context.records)
 
 
 def test_each_notification_failure_names_its_notification():
+    # Five attempts with pauses between them use part of the review window.
     context = Context({'notifyReview': [RuntimeError('down'), RuntimeError('down')]})
-    assert drive(context, [decision()], settings={'notify_enabled': True}) == 'completed'
+    assert drive(context, [decision()], settings={'notify_enabled': True},
+                 rules={'timeout_hours': 1}) == 'completed'
     history = context.records[-1]['history']
     failed = [(item['event'], item.get('notification_event')) for item in history if item['event'] == 'notification_failed']
     assert failed == [('notification_failed', 'opened'), ('notification_failed', 'closed')]
@@ -418,3 +438,4 @@ def test_failure_summary_keeps_the_inner_error_within_the_bound():
     assert text.endswith('Inner error: (InvalidContent) The file is corrupted or format is unsupported.'
                          ' Refer to documentation for the list of supported formats.')
     assert safe_error(HttpResponseError(message=AZURE_INNER_ERROR)).count('InvalidContent') == 1
+

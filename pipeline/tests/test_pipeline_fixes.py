@@ -349,7 +349,15 @@ def test_document_extraction_failure_waits_for_operator_in_process_blob(runtime)
     assert extraction.name == 'runDocIntel'
     # Every yield keeps one wait open per review command.
     assert [wait.name for wait in waits] == ['ReviewCancel', 'ReviewDecision', 'ReviewRetry']
-    extraction.complete(RuntimeError('Document extraction failed after retries'))
+    # The workflow retries the step itself, pausing between attempts, and keeps the waits open.
+    for _ in range(4):
+        extraction.complete(RuntimeError('Document extraction failed'))
+        pause = flow.send(extraction)
+        assert pause.children[0].kind == 'pause' and pause.children[1:] == waits
+        pause.children[0].complete(None)
+        extraction = flow.send(pause.children[0]).children[0]
+        assert extraction.name == 'runDocIntel'
+    extraction.complete(RuntimeError('Document extraction failed'))
 
     write = flow.send(extraction).children[0]
     assert write.name == 'updateReview'
@@ -360,7 +368,7 @@ def test_document_extraction_failure_waits_for_operator_in_process_blob(runtime)
     wait = flow.send(write)
     assert wait.children[0].kind == 'timer'
     assert all(task in wait.children for task in waits)
-    assert [task.name for task in context.calls] == ['runDocIntel', 'updateReview']
+    assert [task.name for task in context.attempts] == ['runDocIntel'] * 5 + ['updateReview']
     flow.close()
 
 

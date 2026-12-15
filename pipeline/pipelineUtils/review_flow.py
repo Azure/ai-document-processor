@@ -16,6 +16,8 @@ NOT_APPLIED = {'ReviewDecision': ('decision_not_applied', 'not_awaiting_review')
                'ReviewRetry': ('retry_not_applied', 'not_needs_attention')}
 # Repeated deliveries of one command tolerated before its wait is closed; see collect().
 REDELIVERY_LIMIT = 10
+# Lifetime of the timer that keeps each repeated wait completable by the host; see wait_for().
+GUARD = timedelta(hours=1)
 
 
 class CaseEnded(Exception):
@@ -85,10 +87,22 @@ def collect(context, ctl):
 
 
 def wait_for(context, ctl, task, names=()):
-    """Yield until task completes, or a command named in names is in the inbox.
+    """Yield until task, a new activity or timer, completes, or a command named in names is in the inbox.
 
     Each yield includes every open command wait, so a command that arrives while an
     activity or timer is pending still has a waiter.
+
+    Each yield also has to be completable by the Functions host on its own. The host
+    receives the orchestrator's actions as a list and awaits them strictly in order;
+    it schedules an activity or timer only when it reaches the action that holds it,
+    and a WhenAny action completes only through one of its own children. The SDK
+    (verified on 1.7.0) puts a task in the action of the first yield that includes it
+    and leaves it out of later ones. So the first yield here carries task itself, and
+    every later yield, which re-yields task already scheduled, carries a fresh guard
+    timer that is cancelled as soon as that yield returns. A cancelled timer completes
+    its action on the host, so the host is never left waiting on an action whose only
+    new children are command waits while the orchestrator has moved on. Callers pass
+    a task not yielded before, and cancel a timer they passed once this returns.
     """
     if not ctl['enabled']:
         try:
@@ -96,11 +110,20 @@ def wait_for(context, ctl, task, names=()):
         except Exception:
             pass
         return task
+    first = True
     while True:
         collect(context, ctl)
         if task.is_completed or any(name in names for name, _ in ctl['inbox']):
             return task
-        yield context.task_any([task, *[wait for wait in ctl['waits'].values() if wait is not None]])
+        children = [task, *[wait for wait in ctl['waits'].values() if wait is not None]]
+        guard = None
+        if not first:
+            # A guard that fires just ends this round; the loop yields again with a new one.
+            guard = context.create_timer(context.current_utc_datetime + GUARD)
+            children.append(guard)
+        first = False
+        yield context.task_any(children)
+        stop(guard)
 
 
 def take(ctl, *names):
@@ -163,7 +186,7 @@ def save(context, ctl, status, event, command=None, **fields):
     context.set_custom_status({'status': status, 'revision': record['revision'],
                                'step': record.get('failed_step'),
                                'last_command_id': command.get('command_id')})
-    write = yield from wait_for(context, ctl, context.call_activity_with_retry('updateReview', ctl['retry'], deepcopy(record)))
+    write = yield from call(context, ctl, 'updateReview', deepcopy(record))
     if isinstance(write.result, Exception):
         raise write.result
     if event in {'opened', 'step_failed', 'reminder', *TERMINAL}:
@@ -181,7 +204,7 @@ def notify(context, ctl, event):
                'due': record.get('due'), 'reasons': [
                    {key: reason[key] for key in ('reason', 'rule', 'field', 'op', 'approver_role') if key in reason}
                    for reason in record.get('reasons', [])]}
-    sent = yield from wait_for(context, ctl, context.call_activity_with_retry('notifyReview', ctl['retry'], payload))
+    sent = yield from call(context, ctl, 'notifyReview', payload)
     if isinstance(sent.result, Exception):
         # Do not copy a transport exception or webhook URL into business history.
         # Each history entry names its notification; the top-level field keeps the latest.
@@ -189,9 +212,50 @@ def notify(context, ctl, event):
                         {'notification_event': event}, notification_event=event)
 
 
-def next_tick(context, ctl, due):
-    hours = min(24, ctl['rules'].get('remind_every_hours', 24))
-    return min(due, context.current_utc_datetime + timedelta(hours=hours))
+def call(context, ctl, name, payload):
+    """Run an activity with ctl['retry'] while command waits stay open; return the last attempt.
+
+    The retries and the pauses between them are scheduled here rather than by the host
+    (call_activity_with_retry). The SDK numbers the host's retry timers only when it
+    replays their events, while a timer or activity yielded meanwhile is numbered at
+    once; the host numbers both in the order it schedules them. A command arriving
+    during host-side retries therefore made the two numberings disagree, and the
+    activity's completion was matched to the wrong task. Here every timer and activity
+    is numbered when it is yielded, in the order the host schedules it.
+    """
+    retry = ctl['retry']
+    pause = timedelta(milliseconds=retry.first_retry_interval_in_milliseconds)
+    attempt = 1
+    while True:
+        task = yield from wait_for(context, ctl, context.call_activity(name, payload))
+        if not isinstance(task.result, Exception) or attempt >= retry.max_number_of_attempts:
+            return task
+        attempt += 1
+        timer = context.create_timer(context.current_utc_datetime + pause)
+        yield from wait_for(context, ctl, timer)
+        stop(timer)
+
+
+def reminder_interval(ctl):
+    return timedelta(hours=min(24, ctl['rules'].get('remind_every_hours', 24)))
+
+
+def wait_or_remind(context, ctl, due, schedule, names):
+    """Wait for a command in names, the next reminder or the deadline, with a new timer each time.
+
+    The timer never outlives this call, so no action is left for the host to wait on
+    (see wait_for). schedule['next'] holds the next reminder time, so a stream of
+    commands neither postpones reminders nor the deadline. Returns True when a reminder
+    is due.
+    """
+    if context.current_utc_datetime >= schedule['next']:
+        while schedule['next'] <= context.current_utc_datetime:
+            schedule['next'] += reminder_interval(ctl)
+        return True
+    tick = context.create_timer(min(schedule['next'], due))
+    yield from wait_for(context, ctl, tick, names)
+    stop(tick)
+    return False
 
 
 def finish_case(context, ctl, status, command=None, **fields):
@@ -235,28 +299,20 @@ def wait_for_operator(context, ctl, name, error):
     # The Functions host logs the activity's full exception; the record gets a summary.
     yield from save(context, ctl, 'needs_attention', 'step_failed', failed_step=name,
                     failure={'step': name, 'attempts': 5, 'error': safe_error(error)}, due=due.isoformat())
-    tick = None
+    schedule = {'next': context.current_utc_datetime + reminder_interval(ctl)}
     while True:
         if context.current_utc_datetime >= due:
             cancelled(ctl)
             break
         command_name, command = take(ctl, 'ReviewCancel', 'ReviewRetry')
         if command_name == 'ReviewCancel':
-            stop(tick)
             raise ended_by(command)
         if command_name == 'ReviewRetry':
-            stop(tick)
             ctl['phase'] = None
             yield from save(context, ctl, 'processing', 'retry', command, failed_step=None)
             return
-        if tick is not None and tick.is_completed:
-            tick = None
+        if (yield from wait_or_remind(context, ctl, due, schedule, ('ReviewCancel', 'ReviewRetry'))):
             yield from save(context, ctl, 'needs_attention', 'reminder')
-            continue
-        if tick is None:
-            tick = context.create_timer(next_tick(context, ctl, due))
-        yield from wait_for(context, ctl, tick, ('ReviewCancel', 'ReviewRetry'))
-    stop(tick)
     raise CaseEnded('expired', 'operator_wait_expired')
 
 
@@ -267,7 +323,7 @@ def run_step(context, ctl, name, payload, releases=False):
         cancelled(ctl)
         # Cancellation does not undo a running activity: the step settles before the
         # next business step can be scheduled.
-        step = yield from wait_for(context, ctl, context.call_activity_with_retry(name, ctl['retry'], payload))
+        step = yield from call(context, ctl, name, payload)
         failed = isinstance(step.result, Exception)
         if releases and not failed:
             late, command = take(ctl, 'ReviewCancel')
@@ -293,23 +349,17 @@ def review_gate(context, ctl, output, reasons):
     yield from save(context, ctl, 'awaiting_review', 'opened', reasons=reasons,
                     approvals_required=required, due=due.isoformat())
     proposed = output
-    tick = None
+    schedule = {'next': context.current_utc_datetime + reminder_interval(ctl)}
     while True:
         if context.current_utc_datetime >= due:
             cancelled(ctl)
             break
         command_name, command = take(ctl, 'ReviewCancel', 'ReviewDecision')
         if command_name == 'ReviewCancel':
-            stop(tick)
             raise ended_by(command)
         if command_name is None:
-            if tick is not None and tick.is_completed:
-                tick = None
+            if (yield from wait_or_remind(context, ctl, due, schedule, ('ReviewCancel', 'ReviewDecision'))):
                 yield from save(context, ctl, 'awaiting_review', 'reminder')
-                continue
-            if tick is None:
-                tick = context.create_timer(next_tick(context, ctl, due))
-            yield from wait_for(context, ctl, tick, ('ReviewCancel', 'ReviewDecision'))
             continue
         # Identical requests can deliver one command twice; collect() keeps the first.
         # A correction may have cleared the original vote from approvals; history persists.
@@ -320,7 +370,6 @@ def review_gate(context, ctl, output, reasons):
         actor = str(command.get('actor') or 'key-caller')
         command['actor'] = actor
         if choice == 'reject':
-            stop(tick)
             yield from finish_case(context, ctl, 'rejected', command)
             return {'status': 'rejected'}
         already = {entry['actor'] for entry in ctl['record']['approvals']}
@@ -346,12 +395,10 @@ def review_gate(context, ctl, output, reasons):
                                            'command_id': command.get('command_id')})
         approved = len(ctl['record']['approvals']) >= required
         if approved:
-            stop(tick)
             # Decisions still waiting can no longer count; this write records them.
             ctl['phase'] = None
         yield from save(context, ctl, 'processing' if approved else 'awaiting_review', 'approved', command)
         if approved:
             return {'status': 'approved', 'output': proposed, 'released_by': 'person'}
-    stop(tick)
     yield from finish_case(context, ctl, 'expired', reason='review_timeout')
     return {'status': 'expired'}

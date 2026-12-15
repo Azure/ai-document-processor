@@ -82,7 +82,8 @@ def deliver(replay, *commands, **options):
 def check_bounded(replay):
     assert replay.error is None
     assert max(replay.actions_per_episode) <= MAX_ACTIONS_PER_EPISODE, replay.actions_per_episode
-    assert max(replay.timers_per_episode) <= 1, replay.timers_per_episode
+    # At most a reminder timer and the guard of a repeated wait (see wait_for) per episode.
+    assert max(replay.timers_per_episode) <= 2, replay.timers_per_episode
     # No event ever waited for a waiter, so the SDK never queued one for later.
     assert not replay.context.deferred_tasks or all(
         not isinstance(key, str) for key in replay.context.deferred_tasks), replay.context.deferred_tasks
@@ -354,3 +355,70 @@ def test_cancel_without_a_comment_adds_no_comment_field():
     settle(replay)
     deliver(replay, ('ReviewCancel', {'actor': 'operator', 'command_id': 'x', 'comment': ''}))
     assert 'comment' not in world.events('cancelled')[0]
+
+
+# The host model in durable_replay raises HostParked in any of these if an action can
+# be left incomplete while later work waits behind it: the case would stall with no error.
+
+def test_first_of_two_approvals_is_written_without_waiting_for_a_reminder():
+    replay, world = start({'approvals_required': 2})
+    settle(replay)
+    deliver(replay, approve('one', 'a'))
+    check_bounded(replay)
+    assert [a['actor'] for a in world.record['approvals']] == ['one']
+    assert world.record['status'] == 'awaiting_review'
+    deliver(replay, approve('two', 'b'))
+    assert replay.output == 'completed'
+
+
+def test_a_command_arriving_during_a_save_does_not_hold_back_the_next_step():
+    replay, world = start()
+    settle(replay)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        replay.deliver(approve('one', 'a'))
+        assert [name for _, name, _ in replay.pending()[0]] == ['updateReview']
+        # A second decision arrives while the approval is being written.
+        replay.deliver(approve('two', 'b'))
+    settle(replay)
+    check_bounded(replay)
+    assert replay.output == 'completed'
+    assert [(e['command_id'], e['not_applied']) for e in world.events('decision_not_applied')] == [
+        ('b', 'not_awaiting_review')]
+
+
+def test_a_command_the_gate_ignores_while_the_reminder_is_pending_does_not_stall_it():
+    replay, world = start()
+    settle(replay)
+    # A retry outside needs_attention does not end the wait; the gate waits again.
+    deliver(replay, ('ReviewRetry', {'actor': 'operator', 'command_id': 'r'}))
+    deliver(replay, ('ReviewRetry', {'actor': 'operator', 'command_id': 'r'}))
+    deliver(replay, approve('one', 'a'))
+    check_bounded(replay)
+    assert replay.output == 'completed'
+    assert [(e['command_id'], e['not_applied']) for e in world.events('retry_not_applied')] == [
+        ('r', 'not_needs_attention')]
+
+
+def test_commands_do_not_postpone_the_reminder_or_the_deadline():
+    from datetime import datetime, timedelta
+    replay, world = start({'approvals_required': 3, 'timeout_hours': 30, 'remind_every_hours': 24})
+    settle(replay)
+    opened = datetime.fromisoformat(world.events('opened')[0]['utc'])
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        # Approvals arrive during the first day; each one ends the current reminder timer.
+        for actor in ('one', 'two'):
+            replay.episode([replay.raised(*approve(actor, actor))], advance=timedelta(hours=6))
+            replay.complete_activities()
+        replay.fire_next_timer()
+        replay.complete_activities()
+        reminder = datetime.fromisoformat(world.events('reminder')[0]['utc'])
+        assert timedelta(hours=24) <= reminder - opened < timedelta(hours=24, seconds=10)
+        replay.fire_next_timer()
+        replay.complete_activities()
+    check_bounded(replay)
+    assert replay.output == 'expired'
+    assert len(world.events('reminder')) == 1
+    closed = datetime.fromisoformat(world.record['updated'])
+    assert timedelta(hours=30) <= closed - opened < timedelta(hours=30, seconds=10)

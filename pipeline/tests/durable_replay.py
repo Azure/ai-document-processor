@@ -6,6 +6,20 @@ replay every recorded event and then process the new ones. The harness plays the
 part of the Durable extension: it reads the tasks the orchestrator left open,
 decides what happens next (activity results, timers firing, external events) and
 appends those events as a new episode.
+
+After every episode the harness also models the host side of the out-of-process
+protocol (Durable extension, replay schema V2): the extension receives the whole
+action list and awaits the top-level actions strictly in order. It schedules an
+activity or timer only when it reaches the action that contains it, and a WhenAny
+action completes only through one of its own children. The SDK leaves a task out
+of a compound action once it was part of an earlier one, so an orchestrator can
+move on while the host is still parked on an earlier action. If that earlier
+action can never complete, the host never schedules the later work: the case
+stalls with no error. The host also numbers the timers of its own retries
+(call_activity_with_retry) when it schedules them, while the SDK numbers them when
+it replays their events; a retry still running in an earlier action while later
+actions hold timers or activities lets the two numberings disagree. See
+host_parked() and HostParked.
 """
 from datetime import datetime, timedelta, timezone
 import json
@@ -23,6 +37,10 @@ from azure.durable_functions.models.utils.df_serialization import df_dumps
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
+class HostParked(AssertionError):
+    """The host is parked on an action while later work it would schedule waits behind it."""
+
+
 def count_actions(actions, kind):
     total = 0
     for action in actions:
@@ -35,8 +53,9 @@ def count_actions(actions, kind):
 class Replay:
     """One orchestration instance driven episode by episode."""
 
-    def __init__(self, orchestrator, activity, input_=None, instance_id='case-1'):
+    def __init__(self, orchestrator, activity, input_=None, instance_id='case-1', check_host=True):
         self.orchestrator, self.activity, self.instance_id = orchestrator, activity, instance_id
+        self.check_host, self.tasks = check_host, {}
         self.input = json.dumps(input_ if input_ is not None else {})
         self.now = START
         self.history = [self.event(Event.ORCHESTRATOR_STARTED),
@@ -62,6 +81,16 @@ class Replay:
         self.context = DurableOrchestrationContext(
             history=self.history, instanceId=self.instance_id, isReplaying=False,
             parentInstanceId=None, input=self.input, upperSchemaVersion=1)
+        self.tasks = {}
+        generate = self.context._generate_task
+
+        def track(*args, **kwargs):
+            # Remember which task backs each action, to read its state when modelling the host.
+            task = generate(*args, **kwargs)
+            leaf = task.children[0] if isinstance(task, RetryAbleTask) else task
+            self.tasks[id(leaf.action_repr)] = task
+            return task
+        self.context._generate_task = track
         executor = TaskOrchestrationExecutor()
         try:
             self.state = json.loads(executor.execute(self.context, self.context.histories, self.orchestrator))
@@ -72,7 +101,75 @@ class Replay:
         self.actions_per_episode.append(len(actions) - previous)
         self.timers_per_episode.append(count_actions(actions, ActionType.CREATE_TIMER) - previous_timers)
         self.episodes += 1
+        if self.check_host and not self.state.get('error'):
+            parked = self.host_parked()
+            if parked:
+                raise HostParked(parked)
         return self.state
+
+    def action_done(self, action):
+        """Whether the host would see this action as complete, given the history so far."""
+        children = getattr(action, 'compound_tasks', None)
+        if action.action_type == ActionType.WHEN_ANY:
+            return any(self.action_done(child) for child in children)
+        if action.action_type == ActionType.WHEN_ALL:
+            return all(self.action_done(child) for child in children)
+        if isinstance(action, CreateTimerAction) and action.is_cancelled:
+            return True
+        task = self.tasks.get(id(action))
+        return task is not None and task.state is not TaskState.RUNNING
+
+    def leaves(self, action):
+        children = getattr(action, 'compound_tasks', None)
+        if children is None:
+            return [action]
+        return [leaf for child in children for leaf in self.leaves(child)]
+
+    def pending_leaves(self, action, kinds):
+        """Leaf actions of these kinds that have not completed (a cancelled timer counts as completed)."""
+        children = getattr(action, 'compound_tasks', None)
+        if children is not None:
+            return [leaf for child in children for leaf in self.pending_leaves(child, kinds)]
+        return [action] if isinstance(action, kinds) and not self.action_done(action) else []
+
+    def host_position(self):
+        """Index of the first top-level action the host is still awaiting, or None if none."""
+        actions = self.context._actions[0]
+        return next((i for i, action in enumerate(actions) if not self.action_done(action)), None)
+
+    def host_parked(self):
+        """Describe a state in which the host cannot reach work the orchestrator is waiting for.
+
+        The host may lag behind the orchestrator, but only on an action it can finish by
+        itself: one holding an activity or a timer that will complete. It must never be
+        parked on an action that only a command could complete while later actions wait,
+        and the orchestrator must never wait on an activity the host has not reached.
+        When the orchestration has returned, the host must be able to finish every action.
+        """
+        actions = self.context._actions[0]
+        position = self.host_position()
+        if position is None:
+            return None
+        if self.done:
+            return f'orchestration returned while the host is parked on action {position} of {len(actions)}'
+        activities = (CallActivityAction, CallActivityWithRetryAction)
+        later = actions[position + 1:]
+        retrying = [i for i, action in enumerate(actions) if self.pending_leaves(action, (CallActivityWithRetryAction,))]
+        numbered = [i for i, action in enumerate(actions)
+                    if any(isinstance(leaf, (*activities, CreateTimerAction)) for leaf in self.leaves(action))]
+        if retrying and any(i > retrying[0] for i in numbered):
+            # The host numbers its retry timers when it schedules them; the SDK numbers them
+            # when it replays their events, after anything yielded in between.
+            return (f'host-side retry in action {retrying[0]} while later actions hold timers or activities '
+                    f'the host would number differently (episode {self.episodes})')
+        unreached = [position + 1 + i for i, action in enumerate(later) if self.pending_leaves(action, activities)]
+        if unreached:
+            return (f'host parked on action {position}; activities in actions {unreached} are not scheduled '
+                    f'(episode {self.episodes})')
+        if later and not self.pending_leaves(actions[position], (*activities, CreateTimerAction)):
+            return (f'host parked on action {position}, which only a command can complete, with '
+                    f'{len(later)} later actions (episode {self.episodes})')
+        return None
 
     @property
     def done(self):
