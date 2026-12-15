@@ -55,6 +55,24 @@ def test_sequential_duplicate_decision_returns_409(api, monkeypatch):
     assert len(client.events) == 1
 
 
+def test_receipt_for_a_command_that_was_not_applied_says_so(api, monkeypatch):
+    record = {'id': 'case', 'status': 'awaiting_review', 'revision': 1, 'history': [], 'approvals': []}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda identifier: record)
+    client = Client(record)
+    endpoint = api.command.build().get_user_function().__wrapped__
+    body = {'decision': 'approve', 'actor': 'one', 'command_id': '0b7f2c1e-4d5a-4c3b-9a8e-1f2d3c4b5a69'}
+    first = json.loads(asyncio.run(endpoint(request(body=body), client)).get_body())
+    # The case ended before the orchestration applied the decision.
+    record['status'] = 'cancelled'
+    record['history'][-1].update(event='decision_not_applied', not_applied='case_ended')
+    replay = asyncio.run(endpoint(request(body=body), client))
+    body = json.loads(replay.get_body())
+    assert replay.status_code == 202 and body['command_id'] == first['command_id']
+    assert body['confirmation'] == 'recorded' and body['status'] == 'cancelled'
+    assert body['applied'] is False and body['not_applied'] == 'case_ended'
+    assert len(client.events) == 1
+
+
 def test_repeat_approval_by_the_same_identity_says_so(api, monkeypatch):
     record = {'id': 'case', 'status': 'awaiting_review', 'revision': 2, 'history': [],
               'approvals': [{'actor': 'one'}], 'approvals_required': 2}

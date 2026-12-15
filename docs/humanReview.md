@@ -300,6 +300,18 @@ race, expire or be superseded by cancellation. Poll `GET /reviews/{id}` and matc
 the `command_id` in `history`, then check the recorded status and outcome. Do not
 resend while pending. Failed event submission does not return an accepted receipt.
 
+A command that reaches the case but does not change it is still recorded, so the
+poll always ends. Its history entry has the command's `command_id` and `actor`, an
+`event` of `decision_not_applied`, `retry_not_applied` or `cancel_not_applied`, and
+`not_applied` giving the reason: `case_ended` when the case had already been
+decided, cancelled, expired or released, `already_approved_by_actor` for a second
+approval by the same identity, and `unknown_decision` for a decision other than
+approve or reject. The case's status and outcome are unchanged. A replayed decision
+with the same command ID then returns `confirmation: recorded` with
+`applied: false` and the same `not_applied` reason. An ended case records late
+commands for 30 seconds after it ends; after that the API returns 409 for new
+commands because the orchestration has finished.
+
 A decision that cannot be accepted returns HTTP 409 with the case `status` and
 one of these `error` values:
 
@@ -337,7 +349,8 @@ path and overwrite semantics make a repeated release idempotent.
 Cancel is durable and prevents subsequent steps. It cannot undo an activity already
 running: the orchestration waits for that activity to settle before ending. If the
 release succeeds while a cancel is pending, gold is already written, so the case
-completes and history records the cancel as `cancel_too_late`. The
+completes and history records the cancel as `cancel_too_late`. A cancel that
+arrives after the case has ended is recorded as `cancel_not_applied`. The
 review helpers also work in other orchestrations; they import nothing from the
 document pipeline. Every wait has a durable timer; the flow cancels unused timers
 and reuses one cancellation event task.

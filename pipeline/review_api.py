@@ -149,8 +149,12 @@ def recorded_receipt(identifier, record, payload):
         if event.get('command_id') == payload['command_id']:
             if event.get('command_fingerprint') != payload.get('command_fingerprint'):
                 return response({'error': 'Command ID already used for another decision'}, 409)
-            return response({'id': identifier, 'command_id': payload['command_id'], 'status': record['status'],
-                             'accepted': True, 'confirmation': 'recorded'}, 202)
+            receipt = {'id': identifier, 'command_id': payload['command_id'], 'status': record['status'],
+                       'accepted': True, 'confirmation': 'recorded'}
+            if event.get('not_applied'):
+                # Recorded, but the case had already ended or the command could not count.
+                receipt.update(applied=False, not_applied=event['not_applied'])
+            return response(receipt, 202)
     return None
 
 
