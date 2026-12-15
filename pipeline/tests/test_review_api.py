@@ -360,3 +360,22 @@ def test_get_review_returns_null_output_when_silver_was_never_written(api, monke
     assert result.status_code == 200
     body = json.loads(result.get_body())
     assert body['model_output'] is None and body['status'] == 'needs_attention'
+
+
+class LosingClient(Client):
+    """Another command ends the case first; this one never reaches the history."""
+    async def raise_event(self, identifier, name, payload):
+        self.events.append((name, payload))
+        self.record['history'].append({'event': 'cancelled', 'command_id': 'other'})
+        self.record['status'] = 'cancelled'
+
+
+def test_decision_that_loses_to_a_cancel_is_reported_as_not_applied(api, monkeypatch):
+    record = {'id': 'case', 'status': 'awaiting_review', 'revision': 1, 'history': [], 'approvals': []}
+    monkeypatch.setattr(api.review_store, 'read_record', lambda identifier: record)
+    client = LosingClient(record)
+    result = asyncio.run(api.command.build().get_user_function().__wrapped__(request(), client))
+    assert result.status_code == 409
+    assert json.loads(result.get_body()) == {
+        'status': 'cancelled', 'error': 'This case has ended (cancelled); the command was not applied'}
+    assert len(client.events) == 1

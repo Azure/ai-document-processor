@@ -293,6 +293,8 @@ Use `decision=reject` to reject. Include `corrected_output` for corrections; inv
 model JSON requires a valid corrected object or list before approval. After Durable
 accepts the event submission, HTTP 202 includes `accepted: true`, `command_id`, and
 `confirmation: recorded` if the command is already in the case history. If the
+case ends during the confirmation wait without that command in its history, the
+response is 409 `This case has ended (<status>); the command was not applied`. If the
 15-second confirmation wait expires or its read fails, it instead returns
 `confirmation: pending`. This accepts the command for processing; it does not say
 the business decision is committed. A pending command can still lose a concurrent
@@ -313,6 +315,13 @@ To confirm a decision, retry or cancel that returned `confirmation: pending`, po
     had ended.
 - The case reaches a terminal status (`completed`, `rejected`, `cancelled` or
   `expired`) without that `command_id` in `history`. The command was not applied.
+
+`confirmation: recorded` means only that the command is in the case history: it
+was handled. It does not mean the case will end the way the command asked. An
+approval can be recorded and the case still end `cancelled` when a cancel is
+handled after it, and an entry with `applied: false` was recorded without effect.
+The `status` in a receipt is the status when the receipt was written. The case's
+final status, read with `GET /reviews/{id}`, is authoritative.
 
 Commands that reach an open case are handled one at a time in arrival order, each
 once, including several sent at the same moment. A replayed decision whose command

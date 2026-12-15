@@ -242,6 +242,9 @@ async def command(req: func.HttpRequest, client):
         receipt = recorded_receipt(identifier, record, payload)
         if receipt is not None:
             return receipt
+        if record and record['status'] in ENDED:
+            # The closing write is the last record write: a command absent from it never applies.
+            return ended(record)
         await asyncio.sleep(min(.2, max(0, deadline - asyncio.get_running_loop().time())))
     return response(pending, 202)
 
