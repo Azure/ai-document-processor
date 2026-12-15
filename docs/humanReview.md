@@ -669,6 +669,55 @@ and a restart; App Service otherwise picks up a new version of a versionless
 reference within 24 hours. On a private installation, run the Key Vault command
 from a VNet-connected runner.
 
+### Return to key mode
+
+Clearing `REVIEW_AUTH_CLIENT_ID` and provisioning again sets `REVIEW_AUTH_MODE` to
+`key`, but it does not undo what Entra mode created: App Service Authentication
+stays enabled with the old application registration and allowed-caller list, and
+the `REVIEW_AUTH_CLIENT_SECRET` app setting stays (the template keeps existing app
+settings). Turn them off yourself. Drain or finish open cases first, because
+callers lose their current way in while you switch.
+
+1. Clear the values and provision. With azd:
+
+   ```powershell
+   azd env set REVIEW_AUTH_CLIENT_ID '' --no-prompt
+   azd env set REVIEW_AUTH_SECRET_URI '' --no-prompt
+   azd env set REVIEW_AUTH_ALLOWED_CLIENT_IDS '' --no-prompt
+   azd provision
+   ```
+
+   In the ARM-first flow, remove `reviewAuthClientId`, `reviewAuthAllowedClientIds`
+   and `reviewAuthSecretUri` from the parameter file (or set them to `""`) and run
+   the same `az deployment group create` command.
+2. Turn off App Service Authentication by setting `platform.enabled` to `false`
+   in the app's `authsettingsV2` configuration, and remove the secret setting:
+
+   ```powershell
+   $group = azd env get-value AZURE_RESOURCE_GROUP
+   $app = azd env get-value PROCESSING_FUNCTION_APP_NAME
+   $url = 'https://management.azure.com' + (az functionapp show -g $group -n $app --query id -o tsv) + '/config/authsettingsV2?api-version=2024-04-01'
+   $auth = az rest --method get --url $url | ConvertFrom-Json
+   $auth.properties.platform.enabled = $false
+   $file = New-TemporaryFile
+   try {
+       $auth | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $file
+       az rest --method put --url $url --body "@$file" --headers 'Content-Type=application/json' --output none
+   } finally { Remove-Item -LiteralPath $file }
+   az rest --method get --url $url --query properties.platform.enabled   # false
+   az functionapp config appsettings delete -g $group -n $app --setting-names REVIEW_AUTH_CLIENT_SECRET --output none
+   ```
+
+   The configuration keeps the old registration's details but no longer applies
+   them; a later switch back to Entra mode replaces it.
+3. Stop, then start the app (see [Entra identity and roles](#entra-identity-and-roles)),
+   then check that `GET /api/reviews?limit=1` with the function key in
+   `x-functions-key` returns 200. The review API reads the mode when each request
+   arrives, so this check covers cases already in flight.
+
+The application registration, its secret in Key Vault and any role assignments
+remain; delete them when no longer needed (`az ad app delete --id <client-id>`).
+
 ## Optional page and notifications
 
 Set `REVIEW_PAGE_ENABLED=true` to serve `/api/review`; the default is 404. With
@@ -847,12 +896,8 @@ Before or after turning review off, drain the open cases: list them with
 `checkOpenReviews.py` (above) or the API, then approve, reject or cancel each one.
 Do not deploy changed orchestration code until they are drained.
 
-To leave Entra mode, clear `REVIEW_AUTH_CLIENT_ID` (and `REVIEW_AUTH_SECRET_URI`)
-and run `azd provision`; the app returns to key mode. Provisioning does not remove
-the `REVIEW_AUTH_CLIENT_SECRET` app setting or the App Service Authentication
-configuration it created earlier. Remove the setting with
-`az functionapp config appsettings delete --setting-names REVIEW_AUTH_CLIENT_SECRET`
-and turn off authentication in the portal (**Authentication**) if no longer needed.
+To leave Entra mode without turning review off, see
+[return to key mode](#return-to-key-mode).
 
 ## Live verification tools
 
