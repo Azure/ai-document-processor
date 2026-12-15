@@ -730,6 +730,10 @@ module aiFoundry './modules/ai/ai-foundry.bicep' = {
     
     // Key Vault, Storage, CosmosDB and AI Search remain separately managed.
     publicNetworkAccess: _networkIsolation ? 'Disabled' : 'Enabled'
+
+    // Outbound access stays restricted; batch transcription must read audio
+    // from the data account's blob endpoint, with the account's own identity.
+    allowedFqdnList: ['${storageAccountName}.blob.${environment().suffixes.storage}']
     
     // AI Foundry configuration with location and networking
     aiFoundryConfiguration: {
@@ -959,6 +963,14 @@ module storage './modules/storage/storage-account.bicep' = {
       enabled: true
       days: 7
     }
+    // Batch transcription reads each audio blob with the AI account's identity.
+    roleAssignments: [
+      {
+        principalId: aiFoundry.outputs.principalId
+        roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.storage.storageBlobDataReader)
+        principalType: 'ServicePrincipal'
+      }
+    ]
     networkAcls : {
       resourceAccessRules :[]
       bypass: 'AzureServices'

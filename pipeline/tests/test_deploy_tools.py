@@ -613,3 +613,24 @@ def test_fc1_is_accepted_only_for_flex_consumption():
     assert blob_trigger_source({'FUNCTION_APP_HOST_PLAN': 'Dedicated', 'FUNCTION_APP_SKU': 'S2'}) == 'EventGrid'
     with pytest.raises(ValueError, match='FUNCTION_APP_SKU FC1 is the Flex Consumption plan'):
         blob_trigger_source({'FUNCTION_APP_HOST_PLAN': 'Dedicated', 'FUNCTION_APP_SKU': 'fc1'})
+
+
+def test_speech_can_read_audio_from_the_data_account():
+    template = json.loads((Path(__file__).resolve().parents[2] / 'infra/main.json').read_bytes())
+    foundry = template['resources']['aiFoundry']['properties']
+    assert foundry['parameters']['allowedFqdnList']['value'] == [
+        "[format('{0}.blob.{1}', variables('storageAccountName'), environment().suffixes.storage)]"]
+    inner = foundry['template']['resources']
+    account = (inner['account'] if isinstance(inner, dict) else
+               next(r for r in inner if r.get('name', '').startswith("[take('avm.res.cognitive-services.account")))
+    account_parameters = account['properties']['parameters']
+    # Outbound access stays restricted; only the listed hosts are reachable.
+    assert account_parameters['restrictOutboundNetworkAccess']['value'] is True
+    assert account_parameters['allowedFqdnList']['value'] == "[parameters('allowedFqdnList')]"
+    storage = template['resources']['storage']
+    assert 'aiFoundry' in storage['dependsOn']
+    assert {
+        'principalId': "[reference('aiFoundry').outputs.principalId.value]",
+        'roleDefinitionId': "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', "
+                            "variables('roles').storage.storageBlobDataReader)]",
+        'principalType': 'ServicePrincipal'} in storage['properties']['parameters']['roleAssignments']['value']

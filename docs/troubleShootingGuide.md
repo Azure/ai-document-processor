@@ -142,14 +142,30 @@ account and that the account is reachable.
 
 The speech step fails with
 `Speech submission failed: HTTP 403 Forbidden: No permission to access this outbound connection.`
-This is a known limitation: audio transcription does not work in the deployed
-configuration, and it predates the human review changes. The template deploys the
-AI Services account with `restrictOutboundNetworkAccess` set to `true` (the Azure
-Verified Module default) and no `allowedFqdnList`, so the Speech batch service may
-not fetch the audio from storage. The audio URL also carries no SAS token, and the
-AI Services identity has no read role on the data storage account. With review on,
-the case moves to `needs_attention` at `speechToText`; cancel it. With review off,
-the orchestration fails after five attempts.
+The AI Services account restricts outbound network access
+(`restrictOutboundNetworkAccess`), so the Speech batch service may reach only the
+hosts in its `allowedFqdnList`. The template lists the data storage account's blob
+endpoint there and gives the account's system-assigned identity Storage Blob Data
+Reader on the data storage account; the speech step sends a plain blob URL with no
+SAS, and Speech reads it with that identity. Installations provisioned from an
+earlier template have no allow-list: provision again. After a change to the list,
+allow up to 15 minutes before every submission is accepted; earlier ones can still
+fail this way.
+
+If the submission is accepted but the transcription fails with
+`InvalidUri: Authentication failed for recordings URI`, the AI Services identity
+cannot read the blob: check its Storage Blob Data Reader assignment on the data
+storage account.
+
+On a network-isolated installation the data storage account has public network
+access disabled and accepts traffic only through its private endpoints, which the
+Speech batch service does not use, so audio is expected to fail there even with the
+allow-list and role. This has not been tested. Making it work needs a storage
+network decision outside this template's defaults (for example public access from
+selected networks with a resource instance rule for the AI Services account).
+
+With review on, a failed case moves to `needs_attention` at `speechToText`; cancel
+it. With review off, the orchestration fails after five attempts.
 
 ### A changed setting has no effect
 

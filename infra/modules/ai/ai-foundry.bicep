@@ -9,6 +9,8 @@ param aiFoundryConfiguration foundryConfigurationType
 param aiModelDeployments deploymentType[] = []
 @allowed(['Enabled', 'Disabled'])
 param publicNetworkAccess string = 'Enabled'
+@description('Hosts the account may reach. Outbound access stays restricted to this list; batch transcription reads audio from these hosts.')
+param allowedFqdnList string[] = []
 
 var accountName = aiFoundryConfiguration.accountName!
 var location = aiFoundryConfiguration.?location ?? resourceGroup().location
@@ -29,6 +31,8 @@ module account 'br/public:avm/res/cognitive-services/account:0.13.2' = {
     customSubDomainName: accountName
     disableLocalAuth: aiFoundryConfiguration.?disableLocalAuth ?? true
     publicNetworkAccess: publicNetworkAccess
+    restrictOutboundNetworkAccess: true
+    allowedFqdnList: allowedFqdnList
     networkAcls: {
       defaultAction: 'Allow'
       bypass: 'AzureServices'
@@ -52,3 +56,4 @@ resource project 'Microsoft.CognitiveServices/accounts/projects@2025-07-01-previ
 
 output aiServicesName string = account.outputs.name
 output aiProjectName string = projectName
+output principalId string = account.outputs.systemAssignedMIPrincipalId!

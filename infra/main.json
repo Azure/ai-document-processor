@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "8441674375112370241"
+      "templateHash": "8153059468710217366"
     }
   },
   "definitions": {
@@ -4505,6 +4505,11 @@
             "value": "[variables('aiFoundryBaseName')]"
           },
           "publicNetworkAccess": "[if(variables('_networkIsolation'), createObject('value', 'Disabled'), createObject('value', 'Enabled'))]",
+          "allowedFqdnList": {
+            "value": [
+              "[format('{0}.blob.{1}', variables('storageAccountName'), environment().suffixes.storage)]"
+            ]
+          },
           "aiFoundryConfiguration": {
             "value": {
               "accountName": "[variables('aiFoundryName')]",
@@ -4537,7 +4542,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.49.2.45890",
-              "templateHash": "2172223858938653966"
+              "templateHash": "4300791042163908654"
             }
           },
           "definitions": {
@@ -4904,6 +4909,16 @@
                 "Enabled",
                 "Disabled"
               ]
+            },
+            "allowedFqdnList": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "defaultValue": [],
+              "metadata": {
+                "description": "Hosts the account may reach. Outbound access stays restricted to this list; batch transcription reads audio from these hosts."
+              }
             }
           },
           "variables": {
@@ -4972,6 +4987,12 @@
                   },
                   "publicNetworkAccess": {
                     "value": "[parameters('publicNetworkAccess')]"
+                  },
+                  "restrictOutboundNetworkAccess": {
+                    "value": true
+                  },
+                  "allowedFqdnList": {
+                    "value": "[parameters('allowedFqdnList')]"
                   },
                   "networkAcls": {
                     "value": {
@@ -7527,6 +7548,10 @@
             "aiProjectName": {
               "type": "string",
               "value": "[variables('projectName')]"
+            },
+            "principalId": {
+              "type": "string",
+              "value": "[reference('account').outputs.systemAssignedMIPrincipalId.value]"
             }
           }
         }
@@ -11092,6 +11117,15 @@
               "days": 7
             }
           },
+          "roleAssignments": {
+            "value": [
+              {
+                "principalId": "[reference('aiFoundry').outputs.principalId.value]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('roles').storage.storageBlobDataReader)]",
+                "principalType": "ServicePrincipal"
+              }
+            ]
+          },
           "networkAcls": {
             "value": {
               "resourceAccessRules": [],
@@ -11517,6 +11551,7 @@
         }
       },
       "dependsOn": [
+        "aiFoundry",
         "vnet"
       ]
     },
