@@ -24,8 +24,7 @@ def flow(rules=None, notify=False):
             yield from finish_case(context, ctl, 'completed')
             return 'completed'
         except CaseEnded as ended:
-            yield from finish_case(context, ctl, ended.status,
-                                   {'actor': ended.actor, 'command_id': ended.command_id}, reason=ended.reason)
+            yield from finish_case(context, ctl, ended.status, ended.command, reason=ended.reason)
             return ended.status
     return orchestrator
 
@@ -334,3 +333,24 @@ def test_the_sdk_version_these_tests_replay_with_is_the_pinned_one(version):
               if line.startswith('azure-functions-durable')]
     assert pinned == [f'azure-functions-durable=={version}']
     assert installed('azure-functions-durable') == version
+
+
+def test_cancel_and_retry_comments_are_kept_in_history():
+    replay, world = start(failures={'extract': 5})
+    settle(replay)
+    deliver(replay, ('ReviewRetry', {'actor': 'operator', 'command_id': 'r1', 'comment': 'quota restored'}))
+    deliver(replay, ('ReviewCancel', {'actor': 'operator', 'command_id': 'x', 'reason': 'duplicate',
+                                      'comment': 'sent twice by the supplier'}))
+    assert replay.output == 'cancelled'
+    assert world.events('retry')[0]['comment'] == 'quota restored'
+    cancelled = world.events('cancelled')[0]
+    assert (cancelled['actor'], cancelled['command_id'], cancelled['comment']) == (
+        'operator', 'x', 'sent twice by the supplier')
+    assert world.record['reason'] == 'duplicate'
+
+
+def test_cancel_without_a_comment_adds_no_comment_field():
+    replay, world = start()
+    settle(replay)
+    deliver(replay, ('ReviewCancel', {'actor': 'operator', 'command_id': 'x', 'comment': ''}))
+    assert 'comment' not in world.events('cancelled')[0]

@@ -67,8 +67,7 @@ def tiny_workflow(context, rules=None, reasons=None, settings=None):
         yield from finish_case(context, ctl, 'completed')
         return 'completed'
     except CaseEnded as ended:
-        yield from finish_case(context, ctl, ended.status,
-            {'actor': ended.actor, 'command_id': ended.command_id}, reason=ended.reason)
+        yield from finish_case(context, ctl, ended.status, ended.command, reason=ended.reason)
         return ended.status
 
 

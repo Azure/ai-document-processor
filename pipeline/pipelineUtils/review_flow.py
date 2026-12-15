@@ -19,9 +19,15 @@ REDELIVERY_LIMIT = 10
 
 
 class CaseEnded(Exception):
-    def __init__(self, status, reason=None, actor=None, command_id=None):
+    def __init__(self, status, reason=None, actor=None, command_id=None, comment=None):
         self.status, self.reason, self.actor, self.command_id = status, reason, actor, command_id
+        self.comment = comment
         super().__init__(status)
+
+    @property
+    def command(self):
+        """The ending command's fields for the closing history entry."""
+        return {'actor': self.actor, 'command_id': self.command_id, 'comment': self.comment or None}
 
 
 def command_payload(value):
@@ -108,7 +114,7 @@ def take(ctl, *names):
 
 def ended_by(command):
     return CaseEnded('cancelled', command.get('reason', 'operator_cancelled'),
-                     command.get('actor'), command.get('command_id'))
+                     command.get('actor'), command.get('command_id'), command.get('comment'))
 
 
 def cancelled(ctl):

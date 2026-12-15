@@ -278,8 +278,7 @@ def process_blob(context):
             "task_result": task_result
         }
     except CaseEnded as ended:
-        yield from finish_case(context, ctl, ended.status,
-                               {'actor': ended.actor, 'command_id': ended.command_id}, reason=ended.reason)
+        yield from finish_case(context, ctl, ended.status, ended.command, reason=ended.reason)
         return {'case_id': context.instance_id, 'status': ended.status}
 
 
