@@ -398,14 +398,40 @@ Set-Content -LiteralPath launcher.ps1 -Value $launcher -Encoding UTF8
 ```
 
 A failed step then shows as a non-zero exit code in the run command's result,
-and `C:\adp\handoff.log` on the VM holds the full output.
+and `C:\adp\handoff.log` on the VM holds the full output. Because the launcher
+runs under Windows PowerShell 5.1, the log also shows anything `pwsh` wrote to
+standard error wrapped as `NativeCommandError` entries (for example
+`pwsh.exe : fatal: ...`); these wrappers are not failures in themselves, and the
+exit code is the thing to trust.
 
 To pass a secret or token to a run command, use `--protected-parameters` rather
 than the script text: protected values are not returned when the run command is
 read back. Each `name=value` becomes a named script parameter, so the launcher
 declares it with `param([string]$ReviewToken)` on its first line and passes it on
 (for example `$env:REVIEW_ACCESS_TOKEN = $ReviewToken` before starting `pwsh`).
-The value is still visible on your own command line and in its history:
+The value is still visible on your own command line and in its history. Build
+the launcher with those two lines added:
+
+```powershell
+$handoff = Get-Content -Raw -LiteralPath handoff.ps1
+if ($handoff -match "(?m)^'@") { throw "handoff.ps1 must not contain a line starting with '@" }
+$launcher = @(
+  'param([string]$ReviewToken)'
+  "New-Item -ItemType Directory -Force -Path C:\adp | Out-Null"
+  "Set-Content -LiteralPath C:\adp\handoff.ps1 -Encoding UTF8 -Value @'"
+  $handoff
+  "'@"
+  "`$env:REVIEW_ACCESS_TOKEN = `$ReviewToken"
+  "& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\adp\handoff.ps1 *> C:\adp\handoff.log"
+  "`$code = `$LASTEXITCODE"
+  "Get-Content -LiteralPath C:\adp\handoff.log -Tail 40"
+  "exit `$code"
+) -join "`r`n"
+Set-Content -LiteralPath launcher.ps1 -Value $launcher -Encoding UTF8
+```
+
+`pwsh` inherits the environment variable, so `handoff.ps1` reads it as
+`$env:REVIEW_ACCESS_TOKEN`. Then create the run command with the value:
 
 ```powershell
 az vm run-command create -g $env:AZURE_RESOURCE_GROUP --vm-name $vm --location $vmLocation --name adp-token --script '@launcher.ps1' --protected-parameters "ReviewToken=$token" --async-execution true --output none
@@ -413,6 +439,13 @@ az vm run-command create -g $env:AZURE_RESOURCE_GROUP --vm-name $vm --location $
 
 Pass the VM's own region with `--location`: when it differs from the resource
 group's, `az vm run-command create` fails with `NotFound` without it.
+
+The VM must be running. On a deallocated VM, run commands (and the ARM update of
+its script extension during an upgrade) fail with `Cannot modify extensions in
+the VM when the VM is not running`. Start it first with
+`az vm start -g <resource-group> -n <vm>`. Subscriptions with automation that
+shuts down idle VMs can deallocate it during a long step; if that happens, start
+it again and rerun the step.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -458,7 +491,10 @@ An installation provisioned ARM first is upgraded the same way, never with
    (see [safe upgrades](humanReview.md#retention-sampling-and-safe-upgrades)), and
    read the [upgrade notes](../CHANGELOG.md#upgrade-notes). Add to the parameter
    file any new parameter they name.
-2. On the provisioning machine, check out the new published commit and run the
+2. Make sure the jump VM is running (`az vm start -g <resource-group> -n <vm>` if
+   it is deallocated; see [run the handoff without Bastion](#run-the-handoff-without-bastion)):
+   ARM cannot update its script extension otherwise.
+3. On the provisioning machine, check out the new published commit and run the
    provisioning block again (the PowerShell block after
    [ARM parameter names](#arm-parameter-names-for-azd-settings) that ends by
    printing the VM managed-identity client ID). It writes the commit into `vmSourceCommit` and reruns `az deployment group
@@ -468,10 +504,10 @@ An installation provisioned ARM first is upgraded the same way, never with
    requirements and verifies the configuration seed. The bootstrap stops if the
    checkout has changes to tracked files; leave the VM checkout unedited. An
    unchanged commit does not rerun it.
-3. On the VM (Bastion or [run commands](#run-the-handoff-without-bastion)), run the
+4. On the VM (Bastion or [run commands](#run-the-handoff-without-bastion)), run the
    handoff block again from the same checkout: it refreshes the azd environment
    from the deployment outputs, runs the postprovision hook and `azd deploy`.
-4. Check that `GET /api/health` reports the new commit
+5. Check that `GET /api/health` reports the new commit
    (see [operations](operations.md#check-health-and-the-deployed-commit)).
 
 #### Review sign-in on a private installation
