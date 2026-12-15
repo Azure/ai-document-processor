@@ -185,19 +185,20 @@ version 2024-10-21:
 
 | Tier | Lowest | Highest | Runs |
 |---|---|---|---|
-| core | 258/259 (0.9961) | 259/259 | 4 of 7 lost one purchase_order ("Not provided" for 
-ull) |
+| core | 258/259 (0.9961) | 259/259 | 4 of 7 lost one purchase_order ("Not provided" for null) |
 | challenge | 193/203 (0.9507) | 197/203 (0.9704) | 193, 194, 195, 196, 196, 197, 197 |
 
 In every run the shipped prompt got the same challenge fields wrong: the delivery
 note's invoice number, date and total, the superseded purchase order (copied with
-its note), and the wrapped invoice number (with a space). Vendor and marker varied:
+its note), and the wrapped invoice number (with a space). The delivery note's
+currency was sometimes wrong as well, for example `XXX` where `null` is expected.
+Vendor and marker varied:
 up to three documents per run put an address after the vendor name (the remit-to,
 buyer-prominent and letterhead cases) and up to two copied the Marker: label.
 
 The core tier keeps its existing bar. The challenge pass mark is four fields
 (about two points) below the lowest run, and each field minimum is two documents
-below that field's lowest run, rounded down: for example endor was never below
+below that field's lowest run, rounded down: for example vendor was never below
 26/29, so its minimum is 24/29 (0.82). A minimum catches a change that breaks one
 kind of document even when the overall score barely moves.
 
@@ -208,7 +209,7 @@ Five prompt changes were then each run once with --prompt, keeping the schema:
 | Drop "Do not invent missing values" and "or null if not provided" | 256/259, passed | 197/203, passed | not caught; core lost three purchase_order |
 | currency (as printed on the invoice) | 255/259, passed | 189/203; currency 23/29 | challenge fails |
 | invoice_date (as printed on the invoice) | 259/259, passed | 191/203; invoice_date 24/29 | challenge fails |
-| 	otal (number, the amount due) | 258/259, passed | 194/203; total 26/29 | not caught |
+| total (number, the amount due) | 258/259, passed | 194/203; total 26/29 | not caught |
 | One-line prompt "Extract the invoice fields as JSON." | 259/259, passed | 191/203; invoice_date 25/29 | challenge fails |
 
 The core tier passed every change; three of the five failed only on the challenge
@@ -223,9 +224,11 @@ treat a failure near a threshold by rerunning before investigating.
 `--tiers core` or `--tiers core,challenge` selects tiers; the default runs all of
 them. The deploy hook reads `EVAL_TIERS` from the azd environment, so
 `azd env set EVAL_TIERS core` keeps a deploy-time check to the core tier.
-A full run of both tiers (66 documents) took 158 to 187 seconds on a Flex
-Consumption test deployment, including upload, processing and cleanup; the core tier
-alone took about 130 seconds. The challenge tier adds about 30 model calls per run.
+A full run of both tiers (66 documents), including upload, processing and cleanup,
+took 60 to 187 seconds on test deployments, and the core tier alone
+45 to 130 seconds. The time varies with the hosting plan, the model deployment's
+load and whether the app is warm. The challenge tier adds about 30 model calls per
+run.
 
 ## Check every deployment
 
