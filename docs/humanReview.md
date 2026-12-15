@@ -411,7 +411,11 @@ the first 202 is pending. The optional page keeps the submitted case's controls
 disabled while pending; Refresh reads its status without repeating the POST.
 Retain the command ID if leaving or reloading the page.
 
-`POST /reviews/{id}/cancel` accepts `actor`, `comment` and `reason`.
+`POST /reviews/{id}/cancel` accepts `actor`, `comment` and `reason`. Both
+`comment` and `reason` are optional: a cancel without `reason` stores
+`operator_cancelled`. The reason is kept in the case record's `reason` field; the
+`cancelled` history entry carries the actor, the command ID and the comment, and
+omits an empty comment.
 `POST /reviews/{id}/retry` accepts `actor` and `comment` and is available only in
 `needs_attention`; otherwise it returns 409 with an `error` saying why. Both use JSON objects and the same
 headers as a decision. Neither takes a `command_id` (sending one returns HTTP 400),
@@ -480,7 +484,8 @@ or a client built on the API.
 
 1. In Entra mode, open
    `https://<function-host>/.auth/login/aad?post_login_redirect_uri=/api/review` to sign
-   in and reach the page. Opening `/api/review` without signing in first returns
+   in and reach the page; this address was verified with a person signing in
+   through a browser. Opening `/api/review` without signing in first returns
    a bare HTTP 401 by design; use the sign-in address instead. In key mode, open **Function-key connection** and enter the
    key and an actor name (see the key-mode note [below](#optional-page-and-notifications)).
 2. Choose a **Case status** (normally `awaiting_review`) and select **Refresh**. Use
@@ -494,9 +499,13 @@ or a client built on the API.
    and how many it needs. A message saying the command is pending means it was
    accepted; select **Refresh** to see the outcome and do not resubmit.
 7. Operators can select **Retry failed step** for a `needs_attention` case, or
-   **Cancel case** (the comment box holds the cancellation reason).
+   **Cancel case**. For a cancel the page sends the comment box as both `comment`
+   and `reason`; with the box empty it sends the reason `Cancelled by operator`.
+   The page shows **History**, not the record's `reason` field.
 
 The **History** section lists every recorded event with its actor and command ID.
+The detail panel keeps showing the last opened case, with its outcome, after that
+case leaves the filtered list; change **Case status** to list finished cases.
 
 ## Entra identity and roles
 
