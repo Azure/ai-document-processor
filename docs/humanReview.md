@@ -161,6 +161,13 @@ key to an untrusted browser client. Entra mode uses the platform identity instea
 Set these with `azd env set <azd variable> <value>` and run `azd provision`. A value
 changed only on the app is replaced by the azd value at the next provision.
 
+On a private installation provisioned ARM first, wherever this guide says to run
+`azd provision`, set the matching parameter in the parameter file instead (see
+[ARM parameter names](privateNetworking.md#arm-parameter-names-for-azd-settings))
+and rerun `az deployment group create` with that file (the provisioning block in
+[private networking](privateNetworking.md#arm-parameter-names-for-azd-settings));
+do not run `azd provision` there.
+
 | App setting | azd variable | Default | Effect |
 | --- | --- | --- | --- |
 | `HUMAN_REVIEW_ENABLED` | `HUMAN_REVIEW_ENABLED` | `false` | Turn the review step on for new documents |
@@ -380,7 +387,13 @@ Retain the command ID if leaving or reloading the page.
 `POST /reviews/{id}/cancel` accepts `actor`, `comment` and `reason`.
 `POST /reviews/{id}/retry` accepts `actor` and `comment` and is available only in
 `needs_attention`; otherwise it returns 409 with an `error` saying why. Both use JSON objects and the same
-headers as a decision. The orchestration alone writes records; the review API only
+headers as a decision. Neither takes a `command_id` (sending one returns HTTP 400),
+so neither has an idempotency key: the API derives the ID from the case, the body
+and the record's revision and returns it in the receipt. Identical copies sent
+before the record changes get the same ID and are handled once; a copy sent after
+the command was handled gets the 409 for the case's new status. To confirm a
+cancel or retry, do not resend it: poll `GET /reviews/{id}` until that ID appears
+in `history` or the case ends. The orchestration alone writes records; the review API only
 delivers Durable events. Durable's own management API can also raise these events;
 see [Keys and trust](#keys-and-trust). The gate accepts both object payloads from
 REST and JSON-string payloads from the Python Durable client, retaining the actor
@@ -547,7 +560,9 @@ principal or managed identity that calls the API. Use client IDs, not object IDs
 
 The list is part of the App Service Authentication configuration, not an app
 setting: after `azd env set REVIEW_AUTH_ALLOWED_CLIENT_IDS ...`, run `azd provision`
-for it to take effect. A change took about a minute after provisioning finished. For a direct deployment of the authentication module, pass
+for it to take effect (ARM first: set `reviewAuthAllowedClientIds` in the parameter
+file and rerun the deployment; see
+[review sign-in on a private installation](privateNetworking.md#review-sign-in-on-a-private-installation)). A change took about a minute after provisioning finished. For a direct deployment of the authentication module, pass
 the same IDs as the `allowedClientIds` array. The template also accepts only tokens
 from the app's tenant (`WEBSITE_AUTH_AAD_ALLOWED_TENANTS`) that carry an `oid` claim
 (`WEBSITE_AUTH_AAD_REQUIRE_CLIENT_SERVICE_PRINCIPAL=true`). The review roles below
