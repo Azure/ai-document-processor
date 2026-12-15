@@ -149,7 +149,9 @@ Human review:
   until it failed with `maximum recursion depth exceeded` and the case stayed open.
   Each command is now handled once, in arrival order; one that cannot apply is
   recorded as `decision_not_applied` or `retry_not_applied`. A command sent to an
-  ended case returns 409 with `This case has ended`.
+  ended case returns 409 with `This case has ended`. Cases broken by the earlier
+  behaviour stay broken after upgrading; end them as described in
+  [operations](docs/operations.md#a-stuck-or-broken-case).
 
 Runtime:
 

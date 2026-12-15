@@ -167,7 +167,9 @@ confirmed. Do not resend it. Poll `GET /reviews/{id}` until its `command_id`
 appears in `history` (the entry's `event` says whether it was applied; a
 `*_not_applied` entry gives the reason in `not_applied`) or the case reaches
 `completed`, `rejected`, `cancelled` or `expired`, in which case the command was
-not applied. See [using the review API](humanReview.md#using-the-review-api).
+not applied. See [using the review API](humanReview.md#using-the-review-api). If neither happens,
+check the case's Durable instance as described in
+[a stuck or broken case](operations.md#a-stuck-or-broken-case).
 
 ### Signed-in callers are rejected before the review API
 

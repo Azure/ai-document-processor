@@ -58,9 +58,25 @@ operator until `operator_wait_hours` (default 168) passes. List those cases and
 retry or cancel them through the review API or page
 ([human review](humanReview.md#using-the-review-api)):
 
+In key mode:
+
 ```sh
 curl -sS -H "x-functions-key: $key" "$base/reviews?status=needs_attention&limit=100"
 ```
+
+In Entra mode the function key is refused with 401; send a bearer token for an
+identity with the `Review.Operator` role instead (see
+[Entra identity and roles](humanReview.md#entra-identity-and-roles)):
+
+```powershell
+Invoke-RestMethod "$base/reviews?status=needs_attention&limit=100" -Headers @{ Authorization = "Bearer $env:REVIEW_ACCESS_TOKEN" }
+```
+
+```sh
+curl -sS -H "Authorization: Bearer $REVIEW_ACCESS_TOKEN" "$base/reviews?status=needs_attention&limit=100"
+```
+
+Each response holds one page; pass its `next_cursor` as `cursor` to read the next.
 
 Fix the cause first (for example a missing release container or a model quota
 problem), then `POST /reviews/{id}/retry`.
@@ -85,6 +101,21 @@ curl -sS -H "x-functions-key: $hubKey" "$root?runtimeStatus=Failed&top=50&showIn
 curl -sS -H "x-functions-key: $hubKey" "$root?runtimeStatus=Running,Pending&top=50&showInput=true"
 ```
 
+Each request returns one page of instances. When more exist, the response has an
+`x-ms-continuation-token` header; send its value in a request header of the same
+name to read the next page, and repeat until the header is absent. A page can hold
+fewer than `top` instances even when more exist:
+
+```powershell
+$headers = @{ 'x-functions-key' = $hubKey }
+do {
+    $page = Invoke-WebRequest "$($root)?runtimeStatus=Failed&top=50&showInput=true" -Headers $headers
+    $page.Content | ConvertFrom-Json
+    $token = $page.Headers['x-ms-continuation-token'] | Select-Object -First 1
+    $headers['x-ms-continuation-token'] = $token
+} while ($token)
+```
+
 Each instance's `input` names the blob. Exceptions are also in Application Insights
 (**Logs**, `exceptions` table). To process a failed document again after fixing the
 cause, upload it to `bronze` again, or start it with
@@ -94,6 +125,58 @@ upload it again (which gives it a new ETag) rather than relying on the next poll
 
 [Review telemetry](reviewMonitoring.md) has queries for review events, and
 [tracing](TelemetryMonitoringInfo.md) has queries that follow one document.
+
+## A stuck or broken case
+
+A review case is stuck when commands return HTTP 202 with `confirmation: pending`
+and never appear in its history, or its status does not change. Check the case's
+Durable instance with the task-hub key (`$hubKey` and `$root` as above). The
+instance ID is the case ID; set `$caseId` (PowerShell) or `caseId` (Bash) to it:
+
+```powershell
+$status = Invoke-RestMethod "$root/$($caseId)?showHistory=true&showHistoryOutput=false" -Headers @{ 'x-functions-key' = $hubKey }
+$status.runtimeStatus
+$status.historyEvents | Select-Object -Last 20 EventType, Name, FunctionName, Timestamp
+```
+
+```sh
+curl -sS -H "x-functions-key: $hubKey" "$root/$caseId?showHistory=true&showHistoryOutput=false"
+```
+
+- `Running`, but your command never appears in the case history and the function
+  app logs show `Orchestrator function 'process_blob' failed` for this instance
+  (Application Insights `exceptions` and `traces`): the orchestrator fails each
+  time it runs. The status stays `Running` and every later command fails the same
+  way. Hundreds of
+  `TimerCreated` events with almost the same timestamp are the signature of the
+  concurrent-command failure fixed in this release; instances broken by it before
+  the upgrade remain broken.
+- `Failed`: the orchestration ended with an error and will not continue.
+- `Running` and waiting (the last events are timers or a completed `updateReview`)
+  is normal: the case waits for a decision, retry or its deadline.
+
+To end a broken instance, terminate it:
+
+```powershell
+Invoke-RestMethod -Method Post "$root/$($caseId)/terminate?reason=broken" -Headers @{ 'x-functions-key' = $hubKey }
+```
+
+```sh
+curl -sS -X POST -H "x-functions-key: $hubKey" "$root/$caseId/terminate?reason=broken"
+```
+
+HTTP 202 accepts the request; read the status again until it is `Terminated`. HTTP
+410 means the instance had already completed or failed.
+
+Termination stops the orchestration only. The orchestration is the only writer of
+review records, so the record keeps its last status, approvals and history (for
+example `awaiting_review` with one approval), and nothing is released to `gold`
+unless the release had already completed. Commands to the case then return 409.
+The open-case check (`scripts/checkOpenReviews.py`) still counts the record as open.
+To process the document again, upload it to `bronze` again, which starts a new
+case. If the old record must stop counting as open, someone with data access to
+the Cosmos DB `reviews` container has to remove it or change its status; keep a
+copy for audit. The application has no API for this.
 
 ## Rotate keys
 
@@ -119,6 +202,9 @@ az eventgrid system-topic event-subscription delete -g "$group" \
   --system-topic-name "$(azd env get-value BRONZE_SYSTEM_TOPIC_NAME)" --name bronze-blob-trigger --yes
 azd hooks run postdeploy
 ```
+
+When `EVAL_ON_DEPLOY` is `true`, running the postdeploy hook also runs the
+evaluation again; set it to `false` first if you only need the subscription.
 
 If `BRONZE_EVENT_SUBSCRIPTION_NAME` is set in the azd environment, use that name
 instead of `bronze-blob-trigger`.
