@@ -86,6 +86,18 @@ open review cases; see [operations](docs/operations.md#upgrade). Then:
   29-document challenge tier with its own thresholds, so a deploy can fail where it
   passed before and the check takes longer. `azd env set EVAL_TIERS core` keeps the
   previous scope.
+- **Open cases on earlier code.** The review orchestration has changed. Cases
+  started by earlier code must finish, be cancelled, or be terminated before you
+  deploy this version, because the changed orchestration cannot reliably replay
+  their recorded history. Cases already broken by the earlier concurrent-command
+  failure must be terminated either way. See [a stuck or broken case](docs/operations.md#a-stuck-or-broken-case).
+- **Dedicated plan size.** `FUNCTION_APP_SKU` now selects the Dedicated App Service
+  plan size (`B1`, `B2`, `S1`, `S2`, `S3`, `P1v2`, `P2v2` or `P3v2`; empty keeps `S2`).
+  Flex Consumption always uses `FC1` and ignores it; the preprovision hook refuses
+  `FC1` with Dedicated hosting.
+- **`/api/client` responses.** A name that is not in `bronze` now returns 404 with a
+  JSON `error` instead of HTTP 500, and a malformed body returns 400 with a JSON
+  `error` instead of plain text. Requests for existing blobs are unchanged.
 
 ### Fixes and changes
 
@@ -116,6 +128,9 @@ Deployment:
   (default 100).
 - The storage key-access opt-in, `ALLOW_STORAGE_KEY_ACCESS`, now applies to both
   storage accounts; its default stays `false`.
+- The guides note that, with review off and `OUTPUT_KEEP_FOLDERS=false`, inputs with
+  the same name in different folders write the same silver output; see
+  [output names](docs/pipelineConfiguration.md).
 
 Private networking:
 
@@ -152,6 +167,26 @@ Human review:
   approved this case`. Both keep the same status code and body shape.
 - The load-test tool can resume an interrupted run without resending an uncertain
   approval, and reports pending, HTTP 503 and unknown outcomes separately.
+  `--count` sets the number of documents (default 3,000, up to 10,000), and
+  `--reconcile-histories` reads each journal case's Durable history and records
+  failed activity and record-write attempts without uploading or approving.
+- The smoke test's restart check stops and then starts the app, waits until the
+  stop is observed, and fails without submitting an approval if it never is;
+  `az functionapp restart` could report success while a Flex worker kept running.
+- A failed step's `failure.error` is one line of at most 300 characters with the
+  exception type and message, including the service's inner error code and message
+  when it gives one, without file paths or a stack trace. It was the raw exception.
+- Each `notification_failed` history entry names the notification that failed in
+  `notification_event` (`opened`, `step_failed`, `reminder` or `closed`).
+- A cancel's `comment` is kept on the `cancelled` history entry; it was dropped.
+- Every 409 from a review command carries an `error`: `This case has ended
+  (<status>); the command was not applied` for an ended case,
+  `Retry is available only for a case in needs_attention`, and
+  `The case is no longer running; the command was not applied` when the
+  orchestration has stopped. A decision that another command beats to the end of
+  the case, such as a cancel, now gets the ended-case 409 instead of a pending
+  receipt. `confirmation: recorded` means the command was handled; the case's final
+  status decides the outcome.
 - Review commands sent at the same moment, or while a record write or notification
   is running, no longer break a case. Earlier, a second decision or retry arriving
   then was handed to every later wait for that event, so the orchestration looped
@@ -161,6 +196,12 @@ Human review:
   ended case returns 409 with `This case has ended`. Cases broken by the earlier
   behaviour stay broken after upgrading; end them as described in
   [operations](docs/operations.md#a-stuck-or-broken-case).
+
+- The guides describe returning from Entra mode to key mode, which needs App
+  Service Authentication turned off by hand, and that with an empty
+  `REVIEW_AUTH_ALLOWED_CLIENT_IDS` service principals were refused on Flex
+  Consumption but admitted on Dedicated; listing every caller behaves the same on
+  both.
 
 Runtime:
 
@@ -173,6 +214,10 @@ Runtime:
 - Telemetry queries separate redacted payload metadata from content, use the HTTP
   status for rate-limit errors and read Durable scheduling and failure fields.
 - `multidict` is pinned to 6.7.1, replacing the withdrawn 6.3.0 release.
+- The speech step reports the Speech service's status, code and message when a
+  submission or transcription fails; it failed with `KeyError: 'self'`. Audio
+  transcription still does not work in the deployed configuration; see Known
+  limitations.
 - Script options now have `--help` descriptions, and the PowerShell review wrappers
   honour `PYTHON`.
 
