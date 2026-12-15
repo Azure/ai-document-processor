@@ -162,11 +162,11 @@ Set these with `azd env set <azd variable> <value>` and run `azd provision`. A v
 changed only on the app is replaced by the azd value at the next provision.
 
 On a private installation provisioned ARM first, wherever this guide says to run
-`azd provision`, set the matching parameter in the parameter file instead (see
-[ARM parameter names](privateNetworking.md#arm-parameter-names-for-azd-settings))
-and rerun `az deployment group create` with that file (the provisioning block in
-[private networking](privateNetworking.md#arm-parameter-names-for-azd-settings));
-do not run `azd provision` there.
+`azd env set` and `azd provision`, set the matching parameter from the
+[ARM parameter table](privateNetworking.md#arm-parameter-names-for-azd-settings) in
+the parameter file instead and rerun the provisioning block that follows that
+table (`az deployment group create` with the file); do not run `azd provision`
+there.
 
 | App setting | azd variable | Default | Effect |
 | --- | --- | --- | --- |

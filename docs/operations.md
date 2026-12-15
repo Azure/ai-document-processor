@@ -147,13 +147,16 @@ Compare `customStatus.revision` with the `revision` of the record
 (`GET /api/reviews/{id}`); the orchestration sets the custom status just before it
 writes the record.
 
-- `Running`, the last events are timers or a completed `updateReview`, and the two
-  revisions match: the case is waiting for a decision, retry or its deadline. This
-  is normal.
-- `Running`, `customStatus.revision` ahead of the record's and no new history
-  events for minutes: the case is stalled. A stall shows no failure anywhere: no
-  exception, no failed function, often only an `ExternalEventDropped` line for the
-  instance in the function app log. A record left at `processing` with the output
+- `Running`, the last event is a `TimerCreated` or a completed `updateReview`,
+  the two revisions match, and every command you sent appears in the case history:
+  the case is waiting for a decision, retry or its deadline. This is normal.
+- `Running`, and for more than a few minutes either the last history event is an
+  `EventRaised` with nothing after it (no `TaskCompleted`, `TimerCreated` or other
+  event), or `customStatus.revision` is ahead of the record's: the case is stalled,
+  even if the revisions match. A handled command is followed within seconds by the
+  write that records it. A stall shows no failure anywhere: no exception, no
+  failed function, often only an `ExternalEventDropped` line for the instance in
+  the function app log. A record left at `processing` with the output
   already in the release container is the same stall after the release step.
   Versions before this release stalled this way when a second command arrived while
   a write or the release ran, and every case that needs two approvals stalled at

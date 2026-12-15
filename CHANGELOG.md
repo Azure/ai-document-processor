@@ -63,7 +63,9 @@ open review cases; see [operations](docs/operations.md#upgrade). Then:
   For `HUMAN_REVIEW_ENABLED`, `COSMOS_DB_REVIEWS_CONTAINER`, `REVIEW_CONFIG_FILE`,
   `RELEASE_CONTAINER`, `AOAI_MULTI_MODAL`, `AI_VISION_ENABLED`, `LOG_CONTENT` and
   `OUTPUT_KEEP_FOLDERS`, make lasting changes with `azd env set` using the same
-  name. Others, including `PROMPT_FILE`, `OPENAI_MODEL`, `OPENAI_API_VERSION`,
+  name; on an ARM-first private installation, set the matching parameter in the
+  parameter file instead (see the
+  [ARM parameter table](docs/privateNetworking.md#arm-parameter-names-for-azd-settings)). Others, including `PROMPT_FILE`, `OPENAI_MODEL`, `OPENAI_API_VERSION`,
   `SAS_TOKEN_EXPIRY_HOURS`, `USE_SAS_TOKEN` and `FINAL_OUTPUT_CONTAINER`, are fixed
   in the template; change them there. Endpoints, resource names and
   `REVIEW_AUTH_MODE` follow the deployment. Prompt and review-rule files already in
