@@ -129,7 +129,16 @@ upload it again (which gives it a new ETag) rather than relying on the next poll
 ## A stuck or broken case
 
 A review case is stuck when commands return HTTP 202 with `confirmation: pending`
-and never appear in its history, or its status does not change. Check the case's
+and never appear in its history, or its status does not change.
+
+On Flex Consumption under load, during rapid scale-in, a queued Durable message
+has been observed to be handled about five minutes late (once almost exactly 300
+seconds), after which the case continued with the correct outcome. So a command
+answered 202 `pending`, or a case not advancing, for up to about five minutes on
+Flex Consumption under load is not yet a stall; apply this procedure only after
+that.
+
+Check the case's
 Durable instance with the task-hub key (`$hubKey` and `$root` as above). The
 instance ID is the case ID; set `$caseId` (PowerShell) or `caseId` (Bash) to it:
 
@@ -180,6 +189,16 @@ union traces, exceptions
 | where message has caseId or outerMessage has caseId
 | project timestamp, itemType, severityLevel, message = coalesce(message, outerMessage)
 | order by timestamp asc
+```
+
+From the command line, `az monitor app-insights query` (the `application-insights`
+CLI extension) searches only the last hour unless you widen it with `--offset`,
+whatever the query's own time filter says. Save the query above in
+`case-query.kql`, then:
+
+```sh
+az monitor app-insights query -g <group> --app <application-insights-name> \
+  --analytics-query "$(cat case-query.kql)" --offset 7d
 ```
 
 To end a stalled or broken instance, terminate it:

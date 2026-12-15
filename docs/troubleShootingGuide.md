@@ -197,7 +197,10 @@ appears in `history` (the entry's `event` says whether it was applied; a
 `completed`, `rejected`, `cancelled` or `expired`, in which case the command was
 not applied. See [using the review API](humanReview.md#using-the-review-api). If neither happens,
 check the case's Durable instance as described in
-[a stuck or broken case](operations.md#a-stuck-or-broken-case).
+[a stuck or broken case](operations.md#a-stuck-or-broken-case). On Flex
+Consumption under load, a queued message has been observed to be handled about
+five minutes late, with the correct outcome afterwards; wait that long before
+treating a pending command there as stuck.
 
 ### Signed-in callers are rejected before the review API
 
