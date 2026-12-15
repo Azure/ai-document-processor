@@ -462,9 +462,11 @@ An interrupted secret operation stops for reconciliation rather than creating
 unbounded new credentials.
 
 Then run `azd provision`. Provisioning switches `REVIEW_AUTH_MODE` to `entra` and
-configures App Service Authentication. Restart the app after changing settings
-(`az functionapp restart -g <group> -n <app>`) and check the input snapshot of a
-new case: an ARM readback can precede worker refresh. Installations managed
+configures App Service Authentication. Restart the app after changing settings by
+stopping and then starting it (`az functionapp stop -g <group> -n <app>`, then
+`az functionapp start -g <group> -n <app>`); `az functionapp restart` can report
+success while a Flex Consumption worker keeps running. Then check the input
+snapshot of a new case: an ARM readback can precede worker refresh. Installations managed
 without azd can apply `infra/modules/security/review-auth.bicep`, then set
 `REVIEW_AUTH_MODE=entra`; for browser sign-in, also set `REVIEW_AUTH_CLIENT_SECRET`
 to the Key Vault reference and pass that setting name to the module. On Windows,
@@ -602,13 +604,22 @@ the review application (for example Cloud Application Administrator).
    Remove-Item role.json
    ```
 
-   Add any `approver_role` your rules require the same way. Then allow the test
-   application through App Service Authentication; without this its requests get
-   HTTP 403 with an empty body (see [allowed callers](#allowed-callers)). Keep the
-   review application's own client ID and any other callers in the list:
+   Add any `approver_role` your rules require the same way. Repeat steps 2 and 3
+   for each test application you need; a two-approval check needs two. Keep each
+   application's ID and secret in its own variables, because step 2 overwrites
+   `$testAppId` and `$testSecret`.
+
+   Then allow the test applications through App Service Authentication; without
+   this their requests get HTTP 403 with an empty body (see
+   [allowed callers](#allowed-callers)). `azd env set` replaces the whole list, so
+   set it once with every caller: the review application's own client ID, each
+   test application and any callers you already allow:
 
    ```powershell
-   azd env set REVIEW_AUTH_ALLOWED_CLIENT_IDS "$(azd env get-value REVIEW_AUTH_CLIENT_ID),$testAppId"
+   $testAppIds = @($testAppId)   # add the second test application's ID here
+   $otherCallers = @()           # client IDs already in REVIEW_AUTH_ALLOWED_CLIENT_IDS
+   $allowed = @(azd env get-value REVIEW_AUTH_CLIENT_ID) + $testAppIds + $otherCallers
+   azd env set REVIEW_AUTH_ALLOWED_CLIENT_IDS ($allowed -join ',')
    azd provision
    ```
 4. Request a token with the client credentials flow and keep it in the environment:
@@ -644,7 +655,9 @@ try {
 } finally { Remove-Item -LiteralPath $file }
 azd env set REVIEW_AUTH_SECRET_URI "https://$vault.vault.azure.net/secrets/review-auth-$appId"
 azd provision
-az functionapp restart -g (azd env get-value AZURE_RESOURCE_GROUP) -n (azd env get-value PROCESSING_FUNCTION_APP_NAME)
+# Stop, then start: a restart can leave a Flex Consumption worker running.
+az functionapp stop -g (azd env get-value AZURE_RESOURCE_GROUP) -n (azd env get-value PROCESSING_FUNCTION_APP_NAME)
+az functionapp start -g (azd env get-value AZURE_RESOURCE_GROUP) -n (azd env get-value PROCESSING_FUNCTION_APP_NAME)
 ```
 
 After sign-in works, remove the old credential: list them with
